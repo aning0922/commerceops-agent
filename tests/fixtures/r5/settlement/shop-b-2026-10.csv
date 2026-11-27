@@ -1,0 +1,4 @@
+transaction_id,sku,fee_code,quantity,amount,currency,occurred_at
+TXN-B-001,SKU-B1,commission,0,-30,CNY,2026-10-09T02:00:00Z
+TXN-B-002,SKU-SHARED,sale,4,240,CNY,2026-10-10T02:00:00Z
+TXN-B-001,SKU-B1,sale,10,600,CNY,2026-10-09T02:00:00Z

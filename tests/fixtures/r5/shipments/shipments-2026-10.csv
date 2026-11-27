@@ -1,0 +1,7 @@
+shipment_id,sku_key,quantity,weight_kg,volume_m3,goods_value,freight_total,currency,occurred_at,allocation_basis
+SHIP-100,shop-a/sku-a1,10,2.5,0.01,800,300,TWD,2026-10-20T03:00:00Z,quantity
+SHIP-100,shop-a/sku-a2,20,2.5,0.015,1600,300,TWD,2026-10-20T03:00:00Z,quantity
+SHIP-100,shop-a/sku-a3,20,2.0,0.02,1200,300,TWD,2026-10-20T03:00:00Z,quantity
+SHIP-101,shop-a/sku-a1,10,1.5,0.01,800,300,TWD,2026-10-22T03:00:00Z,billed_weight
+SHIP-101,shop-a/sku-a2,20,2.5,0.015,1600,300,TWD,2026-10-22T03:00:00Z,billed_weight
+SHIP-101,shop-a/sku-a3,20,1.0,0.02,1200,300,TWD,2026-10-22T03:00:00Z,billed_weight

@@ -1,0 +1,7 @@
+sku_key,unit_cost,currency,basis,effective_from,effective_to,reference_id,source_url,retrieved_at,policy_version
+shop-a/sku-a1,80,TWD,imported_synthetic,,,,,,
+shop-a/sku-a1,60,TWD,reference_rate,2026-01-01,2026-12-31,RATE-A1-PURCHASE,https://example.invalid/r5/rate-a1,2026-10-01T00:00:00Z,r5-rate-v1
+shop-a/sku-a2,120.5,TWD,imported_synthetic,,,,,,
+shop-a/sku-shared,60,TWD,imported_synthetic,,,,,,
+shop-b/sku-b1,40,CNY,imported_synthetic,,,,,,
+shop-b/sku-shared,25,CNY,imported_synthetic,,,,,,

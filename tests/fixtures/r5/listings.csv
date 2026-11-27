@@ -1,0 +1,10 @@
+shop_key,listing_id,sku,title,currency
+shop-a,L-100,SKU-A1,A1 帆布托特包,TWD
+shop-a,L-101,SKU-A2,A2 保溫瓶,TWD
+shop-a,L-102,SKU-SHARED,跨店同名杯,TWD
+shop-a,L-103,SKU-A3,無成本商品,TWD
+shop-a,L-AMB,SKU-AMB1,歧義商品一,TWD
+shop-a,L-AMB,SKU-AMB2,歧義商品二,TWD
+shop-b,L-200,SKU-B1,B1 摺疊傘,CNY
+shop-b,L-201,SKU-SHARED,跨店同名杯,CNY
+shop-b,L-202,SKU-X,僅B店商品,CNY
