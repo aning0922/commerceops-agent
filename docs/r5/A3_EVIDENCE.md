@@ -186,3 +186,70 @@ A3-G5 仍 **NOT_RUN**（U-01 未签）；无效 `U01Grant` 路径有测试。
 
 A3-G5 NOT_RUN；跨源 SKU 联接；`reports.read` 离线替身；tzdata/依赖公告环境项；
 `r5-a3-review` 对 `ee24af3..36821b4` 的增量复核待执行。
+
+---
+
+## 7. G5 准备增量（U-01 补充单：P2-R4/R5/R6，受测 SHA `73964b7`）
+
+**受测 SHA**：`73964b7f56c24ef441189b232c2e501036f0ce5b`（tree `370555d6ce573038c196f019257b5ef3925b3fb1`，分支同上）
+**增量范围**：`36821b4..73964b7`（含上一轮证据修正 `e42e0ce`）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**授权**：U-01 主单（窗口 2026-11-28T02:00–04:00Z、60 次、USD 0.30、单 stage USD 0.10）
++ A3 补充单（工具名/prompt 版本/台账/预检）。
+§1–§6 绑定历史 SHA 的结果保持不变；本节为 G5 准备证据。**G5 实际执行 = NOT_RUN**。
+
+### 7.1 准备项与验证
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| R4 prompt/版本 | `TOOLS_PROMPT_VERSION = "r5-agent-tool-v1"`（主单为准） | `test_model_tools.py` 断言值 |
+| R4 工具名 | 模型可见固定 4：`get_product_identity/get_orders_summary/get_inventory_position/get_profit_breakdown` → 内部 `commerce.read_products/read_orders/read_inventory`/`r5.read_profit`；`reports.read`、`get_source_health` 不可见 | 目录恰 4 项；内部名/未列名解析即拒；stub 只输出可见名并可映射回内部身份 |
+| R5 授权绑定 | `U01Grant` 核验窗口 02:00–04:00Z、≤60 次、≤USD 0.30、单 stage ≤USD 0.10、工具清单、prompt 版本；不符 `U01ConfigMismatch` | 严格 JSON 加载、字段/窗口/预算/工具/版本负例 |
+| R5 台账 | 仓库外原子 JSON（0600，`fsync`+`os.replace`，`flock`），记录 `call_id/timestamp_utc/model/prompt_version/stage/input_tokens/output_tokens/cost_estimate/cumulative_calls/cumulative_cost/stop_required`；达上限停止；未知 usage/cost 记 `null` 不记 0 并停止 | 60 次上限、单 stage 0.10 上限、拒绝后 `stop_required`；未知回填/未知成本负例；文件不含 key/prompt/响应原文 |
+| R6 预检 | `tool_ledger.preflight` + `scripts/r5_agent_demo.py --preflight`：grant/窗口状态/工具集/prompt/ledger 未触限且可写/key 文件 stat（存在、常规、非符号链接、0600、属主、1–512B）；不读 key、不发请求 | `READY/NOT_READY`、`key_read:false`、`actual_provider_requests:0`；0644/符号链接/耗尽台账/错配 grant 负例 |
+| R6 live 闸门 | 无 grant/key-file → `NOT_RUN/U01_NOT_EFFECTIVE`；窗口外 → `NOT_RUN/U01_WINDOW_NOT_OPEN`（不建 ledger、不读 key）；窗口内先预检，失败 → `NOT_RUN/PREFLIGHT_FAILED`；通过后才读 key、构造适配器 | 脚本级负例覆盖上述全部路径；适配器构造再核窗口与 4 工具目录；本包**未发起任何真实请求** |
+
+### 7.2 增量 Gate（均绑定 73964b7）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| R4 工具集/版本 | `uv run --frozen python -m pytest tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 8 passed | 0.26s |
+| R5 台账 | `… tests/r5/agent/test_g5_ledger.py -m offline -q` | 0 | 17 passed | 0.23s |
+| R6 预检/live 闸门 | `… tests/r5/agent/test_g5_preflight.py -m offline -q` | 0 | 12 passed | 0.23s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 139 passed / 8 deselected | 0.84s |
+| M3 询单回归 | 7 个 M3 询单测试文件（同前）`-m offline -q` | 0 | 98 passed | 2.26s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4885 passed / **1 failed** / 784 deselected | 1337.39s（22:17；12:02:50→12:25:09Z） |
+| 离线演示 | `uv run --frozen python -m scripts.r5_agent_demo --scenario cross-domain` | 0 | complete | — |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1030 files / 658 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 0 | 2168 reviewed；blocking 0 | — |
+
+唯一失败仍为基线 tzdata（`test_midnight_fallback_…`），原始 EXIT=1 保留。
+
+### 7.3 NOT_RUN 与窗口约束
+
+- **G5 实际调用 NOT_RUN**：窗口 2026-11-28T02:00–04:00Z 尚未到达；须增量复核通过后、
+  窗口内才可发起；未完成即记 NOT_RUN，不续窗。
+- 签名 key 路径 `~/.config/commerceops/u01-deepseek.key` 已存在（0600）；本包**未读取其内容**
+  （仅测试用临时文件做 stat 级校验）；默认台账 `~/.config/commerceops/r5-g5-ledger.json`
+  未被创建/写入（测试全部使用临时目录）。
+- 窗口内执行还需调用方提供 `--grant`（按签署字段生成的授权 JSON）与 `--pricing`
+  （input/output USD per M）；二者未提供时 live 在发请求前即拒绝。
+
+### 7.4 增量改动（36821b4..73964b7 共 16 文件，增量含 e42e0ce 证据修正；G5 准备切片 15 文件 1478+/85−）
+
+G5 准备切片（`73964b7` 相对 `e42e0ce`）：`adapters/model_explanation/tool_ledger.py`（新）、
+`tool_calls.py`、`__init__.py`、`application/r5/agent/{contracts,loop,registry,stub}.py`、
+`scripts/r5_agent_demo.py`、`tests/r5/agent/{g5_support.py,test_g5_ledger.py,test_g5_preflight.py,test_model_tools.py,test_tool_calls_adapter.py,test_access_guards.py}`、
+`docs/r5/A3_DESIGN.md`。未改：M3 行为/既有测试、迁移、frontend/workflows/entrypoints/CI/锁、`deepseek.py`。
+
+### 7.5 资源与清理
+
+本轮无新 PG/容器/卷/端口/网络；无真实模型/平台请求；未创建或读取任何真实 key。
+
+### 7.6 未解决项
+
+1. G5 真实两次跨域调用与逐调用证据：窗口内且复核通过后单独执行；否则 NOT_RUN。
+2. 已验证 tokenizer 剖面对首轮提示的容量限制（live 前预检 `PROMPT_PROFILE_DENIED`
+   即拒绝）：窗口内若提示超限则不发请求并记 NOT_RUN。
+3. `r5-a3-review` 对 `36821b4..73964b7`（G5 准备）的增量复核待执行。
