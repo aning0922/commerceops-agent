@@ -76,6 +76,25 @@ def _count_receipts(owner: DatabaseSettings) -> int:
     return int(row["n"])
 
 
+def test_unmapped_preview_is_not_storable(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    preview = preview_settlement(
+        support.settlement("shop-a-2026-10.csv"),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=None,
+        index=support.index(),
+    )
+    assert preview.state == "DISCOVERED"
+    with pytest.raises(dto.LedgerRejected) as caught:
+        store.save_preview(shop_a, preview, request_key=uuid4())
+    assert caught.value.code == "NOT_CONFIRMABLE"
+    assert _count_receipts(owner) == 0
+
+
 def test_preview_confirm_receipt_and_replay(
     database: tuple[DatabaseSettings, UUID, UUID, UUID],
 ) -> None:

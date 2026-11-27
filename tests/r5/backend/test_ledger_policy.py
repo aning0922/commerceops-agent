@@ -103,5 +103,15 @@ def test_overlapping_ledger_keys_are_rejected() -> None:
 
 def test_duplicate_keys_inside_payload_are_rejected() -> None:
     preview = _preview()
-    job = _job(preview, lines=preview.lines + (preview.lines[0],))
+    job = _job(
+        preview,
+        row_count=preview.row_count + 1,
+        lines=preview.lines + (preview.lines[0],),
+    )
     _rejects(job, _command(job), "DUPLICATE_LEDGER_ROW")
+
+
+def test_line_count_mismatch_is_version_conflict() -> None:
+    preview = _preview()
+    job = _job(preview, row_count=preview.row_count + 1)
+    _rejects(job, _command(job), "VERSION_CONFLICT")

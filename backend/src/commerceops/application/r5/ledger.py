@@ -351,7 +351,7 @@ def confirm_policy(
 ) -> None:
     if job.state != "READY":
         raise dto.LedgerRejected("NOT_CONFIRMABLE")
-    if command.expected_job_digest != job.job_digest:
+    if job.row_count != len(job.lines) or command.expected_job_digest != job.job_digest:
         raise dto.LedgerRejected("VERSION_CONFLICT")
     if now.utcoffset() is None or now >= job.expires_at:
         raise dto.LedgerRejected("IMPORT_EXPIRED")

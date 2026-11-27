@@ -54,6 +54,8 @@ class R5LedgerStore:
     def save_preview(
         self, shop_id: UUID, preview: dto.SettlementPreview, *, request_key: UUID
     ) -> dto.StoredJobRef:
+        if preview.state == "DISCOVERED":
+            raise dto.LedgerRejected("NOT_CONFIRMABLE")
         canonical = canonical_bytes(preview.model_dump(mode="json")).decode()
         with connect(self.settings) as db:
             shop = db.execute(
