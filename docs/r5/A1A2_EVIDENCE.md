@@ -92,3 +92,32 @@ Gate 映射：`test_golden.py`→G-A1-1；`test_identity.py`→G-A1-2/G-A1-3；`
 1. tzdata 环境项与两项依赖公告为仓库既有环境状态，需 Root/审查统一记账，不在本包权限内处理。
 2. 独立审查（`r5-a1a2-review`）尚未进行；本报告不代替审查。
 3. A3 及后续依赖 A1/A2 通过独立审查后另行授权。
+
+---
+
+## 6. 独立审查修订增量（5 项必改，受测 SHA `c63f277`）
+
+**受测 SHA**：`c63f2770c75651e8e89854edd223017d0e63f69d`（tree `a45942e77f337da8ba9e8eab9b1193c68c48a51e`，分支同上）。
+本节为修复后的增量证据；§1–§5 绑定 `a95cf61` 的历史结果保持不变。
+
+| 修订 | 内容 | 对应测试/文档 |
+|---|---|---|
+| P2-02 时区 | `contribution` 显式接收店铺时区（IANA），按本地日期归属期间与头程；不用 UTC 日期、不由币种推断。边界：`2026-11-01T00:30+08:00`（`10-31T16:30Z`）计入 11 月；`11-30T16:00Z`（12-01 00:00+08）不计入 11 月 | `test_period_attribution_uses_explicit_shop_timezone`、`test_period_boundary_at_local_midnight`、`test_freight_period_uses_shop_timezone`；设计 §3.6 |
+| P2-05 汇总口径 | `provenance_summary` 只统计 `cost_basis_refs` 成本组件；收入行不混入。shop-a `{allocated:6, imported_synthetic:2, settlement_row:2}`；shop-b `{imported_synthetic:2, settlement_row:1}` | `test_golden_shop_a_contribution_is_partial_with_missing_cost`、`test_golden_shop_b_contribution_is_complete` |
+| P2-06 错误码 | 异店行 `SHOP_MISMATCH`；行/成本/头程/参数币种冲突统一 `LedgerRejected("CURRENCY_MISMATCH")`（不再经 Pydantic ValidationError）；非法时区 `INVALID_TIMEZONE` | `test_foreign_shop_lines_are_shop_mismatch`、`test_cost_currency_mismatch_is_ledger_rejection`、`test_invalid_timezone_is_rejected` |
+| P2-13 小计语义 | `known_subtotal` 固定为分量级已知小计：未知分量整项剔除；COMPLETE 时等于 `contribution`；shop-a PARTIAL 期望 `3500`（不再含部分已知 cogs） | DTO 字段注释；设计 §3.6；黄金用例断言 |
+| P2-10 表述 | 本文件 §1 阶段计数更正为“前 10 个 CHECK 阶段通过”（第 11 阶段为失败的离线 pytest） | §1 表 |
+
+**修复后 Gate（均绑定 `c63f277`）**
+
+| 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---:|---:|
+| `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 50 passed / 8 deselected | 0.88s |
+| `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 文件+manifest 一致 | 0.04s |
+| `COMMERCEOPS_DB_*=<owned> uv run --frozen python -m pytest tests/r5/backend -m integration -q` | 0 | 8 passed / 50 deselected | 4.83s（07:04:39–07:04:45Z） |
+| `uv run --frozen python -m pytest -m offline -q` | **1** | 4796 passed / **1 failed** / 784 deselected | 1365.90s（07:04:52–约 07:27:38Z） |
+| `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0 / 0 / 0 / 0 | — / — / 635 文件无问题 / 366 份 0 错误 | — |
+
+唯一失败仍为基线同现的 `test_midnight_fallback_uses_first_midnight_not_current_fold`（America/Havana tzdata），差分结论不变；未修环境、未重跑求绿，原始 exit 1 保留。
+
+**第二轮资源（2026-11-27）**：容器以固定 pgvector 镜像重启，使用全新自有卷 `r5a1a2-20261127-pgdata-v3`；07:04:36Z 就绪，07:04:52Z 停止（Exited 0），端口 55433 已释放，凭据目录已删除；保留卷 `…-pgdata`、`…-pgdata-v2`、`…-pgdata-v3`。
