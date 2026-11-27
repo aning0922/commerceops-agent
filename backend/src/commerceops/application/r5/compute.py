@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import Literal, cast
+from zoneinfo import ZoneInfo
 
 from commerceops.application.r5 import contracts as dto
 from commerceops.application.v4_demo.contracts import Currency
+from commerceops.domain.commerce_values import shop_timezone
 
 SCALE = Decimal(100000)
 TIER = {
@@ -239,6 +241,7 @@ def contribution(
     shop_key: str,
     period_from: date,
     period_to: date,
+    timezone: str,
     currency: str,
     lines: Sequence[dto.SettlementLine],
     costs: Sequence[dto.CostRecord],
@@ -247,10 +250,17 @@ def contribution(
 ) -> dto.ProfitContribution:
     if currency not in ("TWD", "CNY"):
         raise dto.LedgerRejected("CURRENCY_MISMATCH")
+    try:
+        zone = ZoneInfo(shop_timezone(timezone))
+    except ValueError:
+        raise dto.LedgerRejected("INVALID_TIMEZONE") from None
+    for line in lines:
+        if line.shop_key != shop_key:
+            raise dto.LedgerRejected("SHOP_MISMATCH")
     selected = [
         line
         for line in lines
-        if line.shop_key == shop_key and period_from <= line.occurred_at.date() <= period_to
+        if period_from <= line.occurred_at.astimezone(zone).date() <= period_to
     ]
     for line in selected:
         if line.currency != currency or not line.sku_key.startswith(f"{shop_key}/"):
@@ -263,7 +273,7 @@ def contribution(
     per_sku: dict[str, list[tuple[dto.SettlementLine, CostResolution]]] = {}
     for line in revenue:
         resolution = resolve_unit_cost(
-            line.sku_key, line.occurred_at.date(), costs, simulation=simulation
+            line.sku_key, line.occurred_at.astimezone(zone).date(), costs, simulation=simulation
         )
         conflicts.extend(resolution.conflicts)
         per_sku.setdefault(line.sku_key, []).append((line, resolution))
@@ -271,6 +281,9 @@ def contribution(
     accumulators: dict[tuple[str, str], CostAccumulator] = {}
     for sku_key in sorted(per_sku):
         entries = per_sku[sku_key]
+        for _, resolution in entries:
+            if resolution.chosen is not None and resolution.chosen.currency != currency:
+                raise dto.LedgerRejected("CURRENCY_MISMATCH")
         if any(resolution.unit_cost is None for _, resolution in entries):
             unknown_skus.append(sku_key)
             continue
@@ -321,7 +334,7 @@ def contribution(
         )
     freight = Decimal(0)
     for allocation in allocations:
-        if not period_from <= allocation.occurred_at.date() <= period_to:
+        if not period_from <= allocation.occurred_at.astimezone(zone).date() <= period_to:
             continue
         if allocation.currency != currency:
             raise dto.LedgerRejected("CURRENCY_MISMATCH")
@@ -346,10 +359,13 @@ def contribution(
                 )
             )
     unknown = tuple(f"cogs:{sku_key}" for sku_key in unknown_skus)
-    known_subtotal = net_sales - known_cogs - fees - freight
-    counts: dict[str, int] = {"settlement_row": len(selected)}
-    for basis in ("imported_synthetic", "synthetic", "reference_rate", "allocated"):
-        counts[basis] = sum(1 for ref in cost_basis_refs if ref.basis == basis)
+    # 分量级已知小计：未知分量整项剔除（不混入部分已知成本/费用）。
+    known_subtotal = net_sales - (Decimal(0) if unknown else known_cogs) - fees - freight
+    counts: dict[str, int] = {"settlement_row": 0, "imported_synthetic": 0, "synthetic": 0}
+    counts["reference_rate"] = 0
+    counts["allocated"] = 0
+    for ref in cost_basis_refs:
+        counts[ref.basis] += 1
     return dto.ProfitContribution(
         shop_key=shop_key,
         period_from=period_from,

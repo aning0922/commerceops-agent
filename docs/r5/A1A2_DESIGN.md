@@ -103,6 +103,21 @@ G-REG 失败（基线 bf77e9a 上该测试通过，差分确认由新增迁移�
 数量/计费重量/计费体积/货值四种模式；按 5 位小数最大余数分摊，Σ=总额、`residual="0"`；
 分母为 0 拒绝 `ALLOCATION_DENOMINATOR`。金标两批次分别用数量与重量模式，可手算复核。
 
+### 3.6 期间归属、汇总口径与错误码（独立审查修订，2026-11-27）
+
+- **期间归属**：`contribution` 必须显式传入店铺时区（IANA 名，如 `Asia/Taipei`），
+  按 `occurred_at` 在该时区的本地日期判断是否落入 `[period_from, period_to]`；
+  不使用 UTC 日期、不由币种推断时区。头程批次同样按本地日期归属。
+  边界示例：`2026-11-01T00:30+08:00`（= `2026-10-31T16:30Z`）计入 2026 年 11 月；
+  `2026-11-30T16:00Z`（= 12-01 00:00+08:00）不计入 11 月。
+- **`provenance_summary`**：只统计 `cost_basis_refs`（成本组件）按 `basis` 的计数；
+  结算收入行不混入该汇总。
+- **`known_subtotal`**：分量级已知小计——只汇总完整已知的成本分量；某分量（如 cogs）任一 SKU
+  未知时整项剔除，不混入其部分已知值；COMPLETE 时等于 `contribution`。
+- **错误码**：异店行 `SHOP_MISMATCH`；币种冲突（结算行/成本/头程/贡献参数）一律
+  `LedgerRejected("CURRENCY_MISMATCH")`，不以 Pydantic ValidationError 暴露；
+  非法时区 `INVALID_TIMEZONE`。
+
 ## 4. 金标（`scripts/r5_golden.py`、`tests/fixtures/r5/**`）
 
 - 固定种子 `51001`，脚本内自实现线性同余发生器（不依赖 `random` 实现细节），

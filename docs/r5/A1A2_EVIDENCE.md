@@ -16,7 +16,7 @@
 | 金标校验 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 6 文件 + manifest 全部一致 | 0.04s | 通过 |
 | G-A2-1（PG 持久化/原子/幂等） | `COMMERCEOPS_DB_*=<owned> uv run --frozen python -m pytest tests/r5/backend -m integration -q` | 0 | 8 passed / 44 deselected | 4.73s（06:02:29–06:02:34Z） | 通过 |
 | G-REG（全量离线） | `uv run --frozen python -m pytest -m offline -q` | 1 | 4790 passed / **1 failed** / 784 deselected | 1316.16s | **未全通过**：唯一失败为基线同现的 tzdata 环境项（见 §2.1） |
-| 统一检查 | `uv run --frozen python -m scripts.check` | 1 | 前 11 个 CHECK 阶段通过；第 11 阶段内嵌离线 pytest 以上述 1 failed/4790 passed 结束；第 12–14 阶段未执行 | 06:03–06:27Z（内嵌离线 1320.28s） | **未全通过**，原因同 §2.1；见 §2.4 补充 |
+| 统一检查 | `uv run --frozen python -m scripts.check` | 1 | 前 10 个 CHECK 阶段通过；第 11 阶段（内嵌离线 pytest）以上述 1 failed/4790 passed 结束；第 12–14 阶段未执行 | 06:03–06:27Z（内嵌离线 1320.28s） | **未全通过**，原因同 §2.1；见 §2.4 补充 |
 
 Gate 映射：`test_golden.py`→G-A1-1；`test_identity.py`→G-A1-2/G-A1-3；`test_settlement_preview.py`+`test_ledger_policy.py`→G-A2-1（离线面）；`test_compute.py`→G-A2-2/G-A2-3/G-A2-4；`test_ledger_pg.py`→G-A2-1（PG 面）。
 

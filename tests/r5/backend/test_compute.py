@@ -199,6 +199,7 @@ def test_golden_shop_a_contribution_is_partial_with_missing_cost() -> None:
         shop_key="shop-a",
         period_from=support.PERIOD_FROM,
         period_to=support.PERIOD_TO,
+        timezone="Asia/Taipei",
         currency="TWD",
         lines=_lines("shop-a"),
         costs=support.cost_records(),
@@ -211,7 +212,7 @@ def test_golden_shop_a_contribution_is_partial_with_missing_cost() -> None:
     assert result.net_sales == "4250"
     assert result.marketplace_fees == "150"
     assert result.inbound_freight_allocated == "600"
-    assert result.known_subtotal == "370"
+    assert result.known_subtotal == "3500"
     assert result.advertising_allocated is None
     assert result.out_of_scope_components == ("advertising",)
     assert len(result.conflicts) == 1
@@ -242,7 +243,7 @@ def test_golden_shop_a_contribution_is_partial_with_missing_cost() -> None:
         "allocated",
     }
     summary = {entry.kind: entry.count for entry in result.provenance_summary}
-    assert summary == {"allocated": 6, "imported_synthetic": 2, "settlement_row": 6}
+    assert summary == {"allocated": 6, "imported_synthetic": 2, "settlement_row": 2}
 
 
 def test_golden_shop_b_contribution_is_complete() -> None:
@@ -250,6 +251,7 @@ def test_golden_shop_b_contribution_is_complete() -> None:
         shop_key="shop-b",
         period_from=support.PERIOD_FROM,
         period_to=support.PERIOD_TO,
+        timezone="Asia/Taipei",
         currency="CNY",
         lines=_lines("shop-b"),
         costs=support.cost_records(),
@@ -264,7 +266,7 @@ def test_golden_shop_b_contribution_is_complete() -> None:
     assert result.conflicts == ()
     assert {entry.kind: entry.count for entry in result.provenance_summary} == {
         "imported_synthetic": 2,
-        "settlement_row": 3,
+        "settlement_row": 1,
     }
 
 
@@ -274,6 +276,7 @@ def test_contribution_rejects_foreign_currency() -> None:
             shop_key="shop-a",
             period_from=support.PERIOD_FROM,
             period_to=support.PERIOD_TO,
+            timezone="Asia/Taipei",
             currency="CNY",
             lines=_lines("shop-a"),
             costs=support.cost_records(),
@@ -287,6 +290,7 @@ def test_contribution_outside_period_has_no_lines() -> None:
         shop_key="shop-a",
         period_from=date(2026, 11, 1),
         period_to=date(2026, 11, 30),
+        timezone="Asia/Taipei",
         currency="TWD",
         lines=_lines("shop-a"),
         costs=support.cost_records(),
@@ -295,3 +299,158 @@ def test_contribution_outside_period_has_no_lines() -> None:
     assert result.net_sales == "0"
     assert result.completeness == "COMPLETE"
     assert result.contribution == "0"
+
+
+def _line_at(when: datetime, *, transaction: str = "TXN-TZ-1") -> dto.SettlementLine:
+    return dto.SettlementLine(
+        row=2,
+        transaction_id=transaction,
+        shop_key="shop-a",
+        sku="SKU-A1",
+        sku_key="shop-a/sku-a1",
+        fee_code="sale",
+        quantity=1,
+        amount="100",
+        currency="TWD",
+        occurred_at=when,
+        source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest=DIGEST, row=2),
+    )
+
+
+def test_period_attribution_uses_explicit_shop_timezone() -> None:
+    # 2026-11-01T00:30+08:00 == 2026-10-31T16:30Z
+    line = _line_at(datetime(2026, 10, 31, 16, 30, tzinfo=UTC))
+    taipei = compute.contribution(
+        shop_key="shop-a",
+        period_from=date(2026, 11, 1),
+        period_to=date(2026, 11, 30),
+        timezone="Asia/Taipei",
+        currency="TWD",
+        lines=(line,),
+        costs=support.cost_records(),
+        allocations=(),
+    )
+    assert taipei.net_sales == "100"
+    assert taipei.completeness == "COMPLETE" and taipei.contribution == "20"
+    utc = compute.contribution(
+        shop_key="shop-a",
+        period_from=date(2026, 11, 1),
+        period_to=date(2026, 11, 30),
+        timezone="UTC",
+        currency="TWD",
+        lines=(line,),
+        costs=support.cost_records(),
+        allocations=(),
+    )
+    assert utc.net_sales == "0"
+
+
+def test_period_boundary_at_local_midnight() -> None:
+    inside = _line_at(datetime(2026, 11, 30, 15, 59, tzinfo=UTC), transaction="TXN-TZ-IN")
+    outside = _line_at(datetime(2026, 11, 30, 16, 0, tzinfo=UTC), transaction="TXN-TZ-OUT")
+    result = compute.contribution(
+        shop_key="shop-a",
+        period_from=date(2026, 11, 1),
+        period_to=date(2026, 11, 30),
+        timezone="Asia/Taipei",
+        currency="TWD",
+        lines=(inside, outside),
+        costs=support.cost_records(),
+        allocations=(),
+    )
+    assert result.net_sales == "100"
+
+
+def test_freight_period_uses_shop_timezone() -> None:
+    shipment = dto.ShipmentRecord(
+        shipment_id="SHIP-TZ",
+        mode="quantity",
+        freight_total="30",
+        currency="TWD",
+        occurred_at=datetime(2026, 10, 31, 16, 30, tzinfo=UTC),
+        source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest=DIGEST, row=2),
+        lines=(
+            dto.FreightLine(
+                sku_key="shop-a/sku-a1",
+                quantity=3,
+                weight_kg="1",
+                volume_m3="0.01",
+                goods_value="300",
+            ),
+        ),
+    )
+    allocation = compute.allocate_freight(shipment)
+    november = compute.contribution(
+        shop_key="shop-a",
+        period_from=date(2026, 11, 1),
+        period_to=date(2026, 11, 30),
+        timezone="Asia/Taipei",
+        currency="TWD",
+        lines=(),
+        costs=(),
+        allocations=(allocation,),
+    )
+    assert november.inbound_freight_allocated == "30"
+    utc = compute.contribution(
+        shop_key="shop-a",
+        period_from=date(2026, 11, 1),
+        period_to=date(2026, 11, 30),
+        timezone="UTC",
+        currency="TWD",
+        lines=(),
+        costs=(),
+        allocations=(allocation,),
+    )
+    assert utc.inbound_freight_allocated == "0"
+
+
+def test_invalid_timezone_is_rejected() -> None:
+    with pytest.raises(dto.LedgerRejected) as caught:
+        compute.contribution(
+            shop_key="shop-a",
+            period_from=support.PERIOD_FROM,
+            period_to=support.PERIOD_TO,
+            timezone="Not/AZone",
+            currency="TWD",
+            lines=(),
+            costs=(),
+            allocations=(),
+        )
+    assert caught.value.code == "INVALID_TIMEZONE"
+
+
+def test_foreign_shop_lines_are_shop_mismatch() -> None:
+    with pytest.raises(dto.LedgerRejected) as caught:
+        compute.contribution(
+            shop_key="shop-a",
+            period_from=support.PERIOD_FROM,
+            period_to=support.PERIOD_TO,
+            timezone="Asia/Taipei",
+            currency="TWD",
+            lines=_lines("shop-b"),
+            costs=support.cost_records(),
+            allocations=(),
+        )
+    assert caught.value.code == "SHOP_MISMATCH"
+
+
+def test_cost_currency_mismatch_is_ledger_rejection() -> None:
+    record = dto.CostRecord(
+        sku_key="shop-a/sku-a1",
+        unit_cost="80",
+        currency="CNY",
+        basis="imported_synthetic",
+        source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest=DIGEST, row=2),
+    )
+    with pytest.raises(dto.LedgerRejected) as caught:
+        compute.contribution(
+            shop_key="shop-a",
+            period_from=support.PERIOD_FROM,
+            period_to=support.PERIOD_TO,
+            timezone="Asia/Taipei",
+            currency="TWD",
+            lines=(_line_at(datetime(2026, 10, 5, 2, 0, tzinfo=UTC)),),
+            costs=(record,),
+            allocations=(),
+        )
+    assert caught.value.code == "CURRENCY_MISMATCH"

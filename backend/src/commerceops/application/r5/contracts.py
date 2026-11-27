@@ -56,6 +56,7 @@ LedgerIssueCode = Literal[
     "AMOUNT_PRECISION",
     "CURRENCY_MISMATCH",
     "SHOP_MISMATCH",
+    "INVALID_TIMEZONE",
 ]
 SettlementIssueCode = Literal[
     "EMPTY_DATA",
@@ -512,6 +513,7 @@ class ProfitContribution(Contract):
     advertising_allocated: None = None
     out_of_scope_components: tuple[Literal["advertising"], ...] = ("advertising",)
     contribution: Amount | None
+    # 分量级已知小计：仅汇总完整已知的成本分量；未知分量整项剔除，不混入其部分已知值。
     known_subtotal: Amount
     completeness: Completeness
     unknown_components: tuple[str, ...] = Field(max_length=500)
