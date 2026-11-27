@@ -119,3 +119,71 @@ U-01 窗口未签，本包不调用真实模型、不读 key、不触网。`Tool
 3. **`reports.read`**：注册但依赖服务端既有报告读取端口的真实装配，离线未提供替身（fail-closed）。
 4. **独立审查未进行**：`r5-a3-review` 尚未执行；本报告不代替独立审查。
 5. **环境项**：tzdata 基线失败与 npm/pip 依赖公告为仓库既有环境状态，不在本包权限内处理。
+
+---
+
+## 6. 独立审查修复增量（P1×2 + P2×5，受测 SHA `36821b4`）
+
+**受测 SHA**：`36821b4acb06d670370e8b35e1cff321c1310d4e`（tree `f591d08150dad612a3fb9a70f8e57e104ccf92ae`，分支同上）
+**增量范围**：`ee24af3..36821b4`（含上一轮证据提交 `877e559` 与本次修复提交）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+§1–§5 绑定 `ee24af3` 的历史结果保持不变；本节为修复后的增量证据。
+
+### 6.1 审查项与修复
+
+| 项 | 修复 | 验证（期望值手写） |
+|---|---|---|
+| P1-01 空 SKU 丢头程 | `SyntheticProfitSource.contribution`：`skus=()` 直接使用全店 allocations；非空才按 SKU 过滤分摊行（余额进 residual） | `test_profit_tool.py`：shop-a 空集 `inbound_freight_allocated=600`、`known_subtotal=3500`、`contribution=None(PARTIAL)`、嵌入 provenance `{allocated:6, imported_synthetic:2, settlement_row:2}`、结果 provenance `[(derived,13),(imported_synthetic,4)]`；补齐成本后 COMPLETE `cogs=3630`、`contribution=-130` |
+| P1-02 期间未绑定 | loop 在执行前要求利润期间 ⊆ 上下文期间且日期跨度 ≤30 天，否则 `invalid_response`；工具内保留 `PERIOD_OUT_OF_CONTEXT` 防线 | `test_access_guards.py`：上下文 2026-10、请求 2020-01-01..2026-12-31 → `invalid_response`、0 次调用、无结果；另有 >30 天负例 |
+| P2-01 同轮跨注册表 | stub 新增 `mixed` 模式：`r5.read_profit` →（`based_on=["m1"]`）`commerce.read_inventory` | `test_loop_offline.py`：域集合 `{profit, inventory}`、2 次调用、`known_subtotal=3500`、库存 12/3、provenance `[(derived,13),(imported_synthetic,4),(synthetic,4)]` |
+| P2-02 PARTIAL 摘要与断言 | `ToolSummary.status`：`complete` 且无质量标记 → `ok`；带 `PARTIAL_CONTRIBUTION` → `partial` | 同上 PARTIAL 用例断言 `summary.status=="partial"` 且事实含 `VALUE_UNKNOWN`；COMPLETE 用例断言 `ok` |
+| P2-07 店铺对齐/校验 | 默认上下文 `shop_key="shop-a"` 与 commerce 夹具 `shop_id` 对齐；`ProfitDataset` 拒跨店标签（`LABEL_SHOP_MISMATCH`）；工具校验参数/上下文/数据集三处店一致 | `test_profit_tool.py`：跨店调用 `SHOP_MISMATCH`；loop 侧跨店 → `invalid_response`、0 次调用 |
+| P2-08 行容量映射 | 容量超限抛 `ToolCapacityExceeded`，loop 映射 `budget_exceeded`（不再伪装 `source_incomplete`） | `test_budget.py`：`TurnLimits(scanned_rows=5)` 触发 → `budget_exceeded`、0 次调用 |
+| P2-11 时区/日期边界 | 统一 `shop_timezone`（非法 → `INVALID_TIMEZONE`）；`period_to=date.max` 溢出处当日最后一刻收口；非法期间 → `INVALID_PERIOD` | `test_profit_tool.py`：非法时区源构造被拒；`date.max` 期间结果 `period.end.year==9999` 不溢出 |
+
+### 6.2 增量 Gate（均绑定 36821b4）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G1（含 mixed） | `uv run --frozen python -m pytest tests/r5/agent/test_loop_offline.py -m offline -q` | 0 | 4 passed | 0.18s |
+| 利润口径 | `… tests/r5/agent/test_profit_tool.py -m offline -q` | 0 | 6 passed | 0.17s |
+| 安全边界 | `… tests/r5/agent/test_access_guards.py -m offline -q` | 0 | 7 passed | 0.17s |
+| A3-G4 | `… tests/r5/agent/test_budget.py -m offline -q` | 0 | 11 passed | 0.17s |
+| A3-G2 | `… tests/r5/agent/test_registry.py -m offline -q` | 0 | 8 passed | 0.16s |
+| A3-G3 | `… tests/r5/agent/test_payload_compat.py -m offline -q` | 0 | 5 passed | 0.18s |
+| 模型端口 | `… tests/r5/agent/test_tool_calls_adapter.py -m offline -q` | 0 | 7 passed | 0.26s |
+| 演示 | `… tests/r5/agent/test_demo.py -m offline -q` | 0 | 3 passed | 0.17s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 101 passed / 8 deselected | 0.73s |
+| M3 询单回归 | `… pytest tests/test_p6_inquiry_service.py tests/test_p6_inquiry_sql_probe.py tests/test_p6_inquiry_http.py tests/test_p6_readonly_inquiry.py tests/test_p6_readonly_tools.py tests/test_m3_inquiry_wiring.py tests/test_m3_inquiry_demo.py -m offline -q` | 0 | 98 passed | 2.21s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 文件+manifest 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4847 passed / **1 failed** / 784 deselected | 1335.10s（22:15；09:53:43→10:16:00Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1025 files / 653 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 0 | 2168 reviewed；blocking 0 | — |
+
+唯一失败仍为 `tests/test_commerce_contracts.py::test_midnight_fallback_uses_first_midnight_not_current_fold`
+（America/Havana tzdata，基线同现）；原始 EXIT=1 保留，不修环境、不重跑求绿。
+A3-G5 仍 **NOT_RUN**（U-01 未签）；无效 `U01Grant` 路径有测试。
+
+### 6.3 增量改动（ee24af3..36821b4 共 12 文件，561+/38−，全部白名单内）
+
+修复切片（`36821b4` 相对 `877e559`，11 文件）：`application/r5/agent/contracts.py`（+`ToolCapacityExceeded`、
+`summarize` status）、`agent/loop.py`（利润期间校验、容量映射）、`agent/stub.py`（`mixed` 模式）、
+`application/r5/tools.py`（全店头寸、时区/日期/容量/店铺校验）、`tests/r5/agent/support.py`、
+`tests/r5/agent/test_profit_tool.py`（新增）、`test_access_guards.py`、`test_budget.py`、
+`test_loop_offline.py`、`test_tool_calls_adapter.py`、`docs/r5/A3_DESIGN.md`（P1/P2 表述同步）。
+增量范围另含上一轮证据提交 `877e559`（仅 `docs/r5/A3_EVIDENCE.md`）。
+
+未改：M3 行为与既有测试、`0001–0026` 迁移（0026 零改）、`frontend/**`、`workflows/**`、
+`entrypoints/**`、`application/replenishment/**`、审批/回执表、CI/Compose、锁文件、
+`.gitleaks.toml`、`AGENTS.md`、`docs/STATUS.md`、`deepseek.py`。
+
+### 6.4 资源与清理
+
+本轮**无新 PG/容器/卷/端口/网络**；沿用项目内 `.tools`（node 24.21.0 / gitleaks 8.30.1）
+与 `frontend/node_modules`（gitignore 构建产物）；未创建/读取凭据。
+
+### 6.5 未解决项（相对 §5 不变）
+
+A3-G5 NOT_RUN；跨源 SKU 联接；`reports.read` 离线替身；tzdata/依赖公告环境项；
+`r5-a3-review` 对 `ee24af3..36821b4` 的增量复核待执行。
+
