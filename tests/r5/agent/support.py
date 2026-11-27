@@ -1,0 +1,183 @@
+"""A3 测试支持：只读提交夹具；期望值由测试手写，不在此反算。"""
+
+import asyncio
+import json
+from datetime import UTC, date, datetime
+from pathlib import Path
+from uuid import UUID
+
+from commerceops.adapters.commerce.mock import Fixture, MockCommerce
+from commerceops.application.commerce.readonly_inquiry_tools import MockReadFacade
+from commerceops.application.r5 import contracts as dto
+from commerceops.application.r5.agent.contracts import (
+    AgentCall,
+    AgentChoicePort,
+    AgentContext,
+    AgentIdentityPort,
+    AgentOutcome,
+    AgentResult,
+    ProfitArgs,
+)
+from commerceops.application.r5.agent.loop import CONTRACT_LIMITS, TurnLimits, run_turn
+from commerceops.application.r5.agent.registry import ToolBinding, ToolRegistry, ToolSpec
+from commerceops.application.r5.ledger import preview_settlement
+from commerceops.application.r5.tools import (
+    ProfitDataset,
+    ProfitTool,
+    SyntheticProfitSource,
+    default_registry,
+    filter_allocation,
+)
+
+from tests.r5.backend import support as r5
+
+ROOT = Path(__file__).resolve().parents[3]
+COMMERCE = ROOT / "tests/fixtures/r5/agent/commerce-v1"
+GOLDEN_MANIFEST = ROOT / "tests/fixtures/r5/manifest.json"
+RUN_ID = UUID("00000000-0000-0000-0000-00000000a3a3")
+PERIOD_FROM = date(2026, 10, 1)
+PERIOD_TO = date(2026, 10, 31)
+TIMEZONE = "Asia/Taipei"
+COMMERCE_SKUS = ("sku/shop-a/100/p", "sku/shop-a/101/p")
+
+
+def golden_binding() -> str:
+    manifest = json.loads(GOLDEN_MANIFEST.read_text())
+    return str(manifest["bundle_sha256"])
+
+
+def settlement_lines(shop: str) -> tuple[dto.SettlementLine, ...]:
+    return preview_settlement(
+        r5.settlement(f"{shop}-2026-10.csv"),
+        shop_key=shop,
+        file_format="csv",
+        mapping=r5.MAPPING,
+        index=r5.index(),
+    ).lines
+
+
+def allocations_for(shop: str) -> tuple[dto.FreightAllocation, ...]:
+    selected = frozenset(record.sku_key for record in settlement_lines(shop)) | frozenset(
+        record.sku_key for record in r5.cost_records() if record.sku_key.startswith(f"{shop}/")
+    )
+    result = []
+    for allocation in r5.allocations():
+        filtered = filter_allocation(allocation, selected)
+        if filtered is not None:
+            result.append(filtered)
+    return tuple(result)
+
+
+def profit_source(shop: str) -> SyntheticProfitSource:
+    labels = {
+        f"{record.shop_key}/{record.sku.casefold()}": record.sku for record in r5.listing_records()
+    }
+    dataset = ProfitDataset(
+        shop_key=shop,
+        currency="TWD" if shop == "shop-a" else "CNY",
+        timezone=TIMEZONE,
+        binding=golden_binding(),
+        observed_at=datetime(2026, 11, 1, tzinfo=UTC),
+        lines=settlement_lines(shop),
+        costs=r5.cost_records(),
+        allocations=allocations_for(shop),
+        labels=labels,
+    )
+    return SyntheticProfitSource(dataset)
+
+
+def commerce_fixture() -> Fixture:
+    return Fixture.load(COMMERCE)
+
+
+def facade() -> MockReadFacade:
+    return MockReadFacade(MockCommerce(commerce_fixture()))
+
+
+def default_tools(profit_shop: str = "shop-b") -> ToolRegistry:
+    return default_registry(facade(), profit_source(profit_shop))
+
+
+def single_tool(profit_shop: str, cap: int) -> ToolRegistry:
+    """仅注册利润工具，用于单域与预算边界测试。"""
+
+    registry = ToolRegistry()
+    registry.register(
+        ToolBinding(
+            spec=ToolSpec(
+                name="r5.read_profit",
+                domain="profit",
+                effect="read",
+                description="按店铺与期间计算贡献利润",
+                input_model=ProfitArgs,
+                output_name="ProfitResult",
+                provenance=("imported_synthetic", "derived"),
+                permission="r5.profit.read",
+                max_calls_per_turn=cap,
+                max_rows_per_call=10_000,
+            ),
+            port=ProfitTool(profit_source(profit_shop)),
+        )
+    )
+    return registry
+
+
+class AllowIdentity:
+    """按 tool_call_id 拒绝的授权桩；None 表示登录级复核。"""
+
+    def __init__(self, deny: frozenset[str] = frozenset()) -> None:
+        self.deny = deny
+        self.calls: list[str | None] = []
+
+    async def authorize(self, context: AgentContext, call: AgentCall | None) -> bool:
+        self.calls.append(None if call is None else call.tool_call_id)
+        return call is None or call.tool_call_id not in self.deny
+
+
+def context(
+    *,
+    shop_key: str = "shop-b",
+    question: str = "比较上月利润与库存",
+    initial_skus: tuple[str, ...] = COMMERCE_SKUS,
+) -> AgentContext:
+    fixture = commerce_fixture()
+    return AgentContext(
+        request_id="req-a3-0001",
+        principal_id="principal-a3",
+        organization_id="org-a3",
+        shop_id=fixture.source.shop_id,
+        identity_id="identity-a3",
+        auth_version=1,
+        source_binding=fixture.source.provenance.raw_hash,
+        profit_binding=golden_binding(),
+        question=question,
+        shop_key=shop_key,
+        period_from=PERIOD_FROM,
+        period_to=PERIOD_TO,
+        timezone=TIMEZONE,
+        initial_skus=initial_skus,
+    )
+
+
+def run(
+    chooser: AgentChoicePort,
+    *,
+    registry: ToolRegistry | None = None,
+    identity: AgentIdentityPort | None = None,
+    agent_context: AgentContext | None = None,
+    limits: TurnLimits = CONTRACT_LIMITS,
+) -> AgentOutcome:
+    return asyncio.run(
+        run_turn(
+            agent_context or context(),
+            chooser,
+            identity or AllowIdentity(),
+            registry or default_tools(),
+            run_id=RUN_ID,
+            limits=limits,
+        )
+    )
+
+
+def result(outcome: AgentOutcome) -> AgentResult:
+    return AgentResult.from_agent_outcome(outcome)
