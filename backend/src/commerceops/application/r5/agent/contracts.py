@@ -1,0 +1,431 @@
+"""R5 A3 合同：工具调用信封、利润工具结果、轨迹与运行级 AgentResult。纯模型，无 I/O。"""
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Annotated, Literal, Protocol, Self
+from uuid import UUID
+
+from pydantic import Field, TypeAdapter, model_validator
+
+from commerceops.application.commerce.contracts import Timezone as CommerceTimezone
+from commerceops.application.commerce.readonly_inquiry_contracts import (
+    Claim,
+    Context,
+    Final,
+    InventoryCall,
+    Key,
+    OrdersCall,
+    ProductMatch,
+    ProductsCall,
+    ProvenanceEntry,
+    ReadResult,
+    ReportsCall,
+    Strict,
+    TurnBudget,
+    Window,
+)
+from commerceops.application.commerce.readonly_inquiry_executor import Outcome
+from commerceops.application.commerce.readonly_inquiry_service_contracts import (
+    ResultPayload,
+    TraceRead,
+)
+from commerceops.application.r5 import contracts as dto
+
+Domain = Literal["profit", "orders", "inventory", "catalog", "reports"]
+Effect = Literal["read", "simulate", "draft"]
+AgentToolName = Literal[
+    "commerce.read_products",
+    "commerce.read_orders",
+    "commerce.read_inventory",
+    "reports.read",
+    "r5.read_profit",
+]
+# C-05：模型可见副作用仅此三类；写/确认/裁决/处置永远不是可注册效果。
+ALLOWED_EFFECTS: frozenset[str] = frozenset({"read", "simulate", "draft"})
+FORBIDDEN_EFFECTS: frozenset[str] = frozenset(
+    {"write", "confirm", "decision", "resolve", "approve", "execute", "delete"}
+)
+FORBIDDEN_NAME_TOKENS: tuple[str, ...] = (
+    "write",
+    "confirm",
+    "approve",
+    "approval",
+    "decision",
+    "resolve",
+    "execute",
+    "delete",
+)
+AgentStatus = Literal[
+    "complete",
+    "clarify",
+    "unsupported",
+    "insufficient_evidence",
+    "invalid_response",
+    "source_incomplete",
+    "access_denied",
+    "budget_exceeded",
+    "timeout",
+    "tool_denied",
+]
+ModelFailureCode = Literal[
+    "U01_NOT_EFFECTIVE",
+    "MODEL_TIMEOUT",
+    "MODEL_BUDGET_DENIED",
+    "MODEL_UNAVAILABLE",
+    "MODEL_INVALID",
+]
+ProfitMetric = Literal[
+    "net_sales",
+    "cogs",
+    "marketplace_fees",
+    "inbound_freight_allocated",
+    "known_subtotal",
+    "contribution",
+    "completeness",
+]
+PROFIT_TOOL = "r5.read_profit"
+INQUIRY_NAMES: frozenset[str] = frozenset(
+    {"commerce.read_products", "commerce.read_orders", "commerce.read_inventory", "reports.read"}
+)
+
+
+class ModelPortError(RuntimeError):
+    """模型端口失败固定码；不回显 provider 文本。"""
+
+    def __init__(self, code: ModelFailureCode) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+class ProfitArgs(Strict):
+    shop_key: dto.ShopKey
+    period_from: date
+    period_to: date
+    skus: tuple[dto.SkuKey, ...] = Field(default=(), max_length=20)
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if self.period_from > self.period_to:
+            raise ValueError("PERIOD_ORDER")
+        if len(set(self.skus)) != len(self.skus):
+            raise ValueError("DUPLICATE_SKU")
+        return self
+
+
+class ProfitCall(Strict):
+    tool_call_id: Key
+    name: Literal["r5.read_profit"]
+    args: ProfitArgs
+
+
+AgentCall = Annotated[
+    ProductsCall | OrdersCall | InventoryCall | ReportsCall | ProfitCall,
+    Field(discriminator="name"),
+]
+
+
+class ToolRequest(Strict):
+    kind: Literal["call_tool"]
+    intent: Literal["readonly_inquiry"]
+    based_on: tuple[Key, ...] = Field(default=(), max_length=4)
+    call: AgentCall
+
+
+AGENT_CHOICE: TypeAdapter[ToolRequest | Final] = TypeAdapter(
+    Annotated[ToolRequest | Final, Field(discriminator="kind")]
+)
+
+
+def parse_agent_choice(raw: str) -> ToolRequest | Final:
+    """严格解析模型输出：限长、拒绝重复键、按 kind 判别。"""
+
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for name, value in pairs:
+            if name in result:
+                raise ValueError("DUPLICATE_JSON_KEY")
+            result[name] = value
+        return result
+
+    if len(raw.encode()) > 65_536:
+        raise ValueError("RESPONSE_TOO_LARGE")
+    json.loads(raw, object_pairs_hook=unique)
+    return AGENT_CHOICE.validate_json(raw)
+
+
+class ProfitFact(Strict):
+    evidence_id: Key
+    metric: ProfitMetric
+    period: Window
+    as_of: datetime
+    value: Annotated[str, Field(max_length=80)] | None
+    unit: Key
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
+    quality_flags: tuple[Key, ...] = ()
+
+    @model_validator(mode="after")
+    def aware(self) -> Self:
+        if self.as_of.utcoffset() is None:
+            raise ValueError("INVALID_AS_OF")
+        return self
+
+
+class ProfitResult(Strict):
+    """利润工具结果：数值为后端绑定事实；PARTIAL 时贡献整项为 None 并列出未知分量。"""
+
+    tool_call_id: Key
+    shop_key: Key
+    shop_id: Key
+    source_binding: Key
+    snapshot_id: Key
+    as_of: datetime
+    complete: bool
+    quality_flags: tuple[Key, ...] = ()
+    scanned_rows: int = Field(ge=0)
+    sku_keys: tuple[Key, ...] = Field(max_length=100)
+    sku_labels: dict[Key, Key] = Field(default_factory=dict, max_length=100)
+    facts: tuple[ProfitFact, ...] = Field(default=(), max_length=100)
+    provenance: tuple[ProvenanceEntry, ...] = Field(default=(), max_length=8)
+    contribution: dto.ProfitContribution | None = None
+
+    @model_validator(mode="after")
+    def bound(self) -> Self:
+        if self.as_of.utcoffset() is None:
+            raise ValueError("INVALID_AS_OF")
+        if not set(self.sku_labels) <= set(self.sku_keys):
+            raise ValueError("LABEL_BINDING")
+        if self.contribution is not None and self.contribution.shop_key != self.shop_key:
+            raise ValueError("CONTRIBUTION_SHOP_MISMATCH")
+        return self
+
+
+class SummaryFact(Strict):
+    evidence_id: Key
+    metric: Key
+    sku_key: Key | None = None
+    sku_label: Key | None = None
+    value: Annotated[str, Field(max_length=80)] | None = None
+    unit: Key
+    currency: str | None = None
+    quality_flags: tuple[Key, ...] = ()
+
+
+class ToolSummary(Strict):
+    """模型可见投影（C-05）：只含结果引用与摘要，不含 provenance 内部结构。"""
+
+    tool_call_id: Key
+    name: AgentToolName
+    domain: Domain
+    status: Literal["ok", "partial"]
+    snapshot_id: Key
+    as_of: datetime
+    scanned_rows: int = Field(ge=0)
+    quality_flags: tuple[Key, ...] = ()
+    sku_keys: tuple[Key, ...] = Field(default=(), max_length=100)
+    products: tuple[ProductMatch, ...] = Field(default=(), max_length=100)
+    facts: tuple[SummaryFact, ...] = Field(default=(), max_length=100)
+
+
+def summarize(
+    result: ReadResult | ProfitResult, name: AgentToolName, domain: Domain
+) -> ToolSummary:
+    flags = tuple(result.quality_flags)
+    if isinstance(result, ProfitResult):
+        facts = tuple(
+            SummaryFact(
+                evidence_id=fact.evidence_id,
+                metric=fact.metric,
+                value=fact.value,
+                unit=fact.unit,
+                currency=fact.currency,
+                quality_flags=fact.quality_flags,
+            )
+            for fact in result.facts
+        )
+        return ToolSummary(
+            tool_call_id=result.tool_call_id,
+            name=name,
+            domain=domain,
+            status="ok" if result.complete else "partial",
+            snapshot_id=result.snapshot_id,
+            as_of=result.as_of,
+            scanned_rows=result.scanned_rows,
+            quality_flags=flags,
+            sku_keys=result.sku_keys,
+            facts=facts,
+        )
+    facts = tuple(
+        SummaryFact(
+            evidence_id=fact.evidence_id,
+            metric=fact.metric,
+            sku_key=fact.sku_key,
+            value=fact.value,
+            unit=fact.unit,
+            currency=fact.currency,
+            quality_flags=fact.quality_flags,
+        )
+        for fact in result.facts
+    )
+    return ToolSummary(
+        tool_call_id=result.tool_call_id,
+        name=name,
+        domain=domain,
+        status="ok" if result.complete else "partial",
+        snapshot_id=result.snapshot_id,
+        as_of=result.as_of,
+        scanned_rows=result.scanned_rows,
+        quality_flags=flags,
+        sku_keys=result.sku_keys,
+        products=result.products,
+        facts=facts,
+    )
+
+
+class AgentTrace(TraceRead):
+    name: AgentToolName  # type: ignore[assignment]
+    domain: Domain
+    based_on: tuple[Key, ...] = Field(default=(), max_length=4)
+    result_ref: Key
+
+
+class AgentContext(Strict):
+    request_id: Key
+    principal_id: Key
+    organization_id: Key
+    shop_id: Key
+    identity_id: Key
+    auth_version: int = Field(ge=1)
+    source_binding: Key
+    profit_binding: Key
+    question: str = Field(min_length=1, max_length=2000)
+    shop_key: dto.ShopKey
+    period_from: date
+    period_to: date
+    timezone: CommerceTimezone
+    initial_skus: tuple[Key, ...] = Field(default=(), max_length=20)
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if self.period_from > self.period_to:
+            raise ValueError("PERIOD_ORDER")
+        if len(set(self.initial_skus)) != len(self.initial_skus):
+            raise ValueError("DUPLICATE_SKU")
+        return self
+
+    def to_inquiry(self) -> Context:
+        return Context(
+            request_id=self.request_id,
+            principal_id=self.principal_id,
+            organization_id=self.organization_id,
+            shop_id=self.shop_id,
+            identity_id=self.identity_id,
+            auth_version=self.auth_version,
+            source_binding=self.source_binding,
+            question=self.question,
+        )
+
+
+class AgentIdentityPort(Protocol):
+    async def authorize(self, context: AgentContext, call: AgentCall | None) -> bool: ...
+
+
+class AgentChoicePort(Protocol):
+    evidence_mode: Literal["offline_stub", "actual_provider"]
+
+    async def choose(self, context: AgentContext, results: tuple[ToolSummary, ...]) -> str: ...
+
+
+class AgentToolPort(Protocol):
+    async def read(
+        self, context: AgentContext, call: AgentCall, *, deadline: float, rows_remaining: int
+    ) -> ReadResult | ProfitResult: ...
+
+
+@dataclass(frozen=True)
+class AgentOutcome:
+    status: AgentStatus
+    run_id: UUID
+    model_calls: int
+    tool_calls: int
+    scanned_rows: int
+    traces: tuple[AgentTrace, ...]
+    budget: TurnBudget
+    results: tuple[ReadResult | ProfitResult, ...] = ()
+    evidence_refs: tuple[str, ...] = ()
+    claims: tuple[Claim, ...] = ()
+    clarification_options: tuple[ProductMatch, ...] = ()
+    provenance_summary: tuple[ProvenanceEntry, ...] = ()
+    evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"
+    turn_id: int = 1
+
+
+class AgentResult(ResultPayload):
+    """C-06 运行级结果：继承 M3 信封，逐字段启用 A3 的加法扩展。"""
+
+    run_id: UUID
+    turn_id: Literal[1] = 1
+    provenance_summary: tuple[ProvenanceEntry, ...] = Field(max_length=8)
+    budget: TurnBudget
+    workflow_version: Literal["r5-agent-v1"] = "r5-agent-v1"  # type: ignore[assignment]
+    evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"  # type: ignore[assignment]
+    traces: tuple[AgentTrace, ...] = Field(max_length=4)
+    profit_results: tuple[ProfitResult, ...] = Field(default=(), max_length=4)
+
+    @model_validator(mode="after")
+    def agent_disclosure(self) -> Self:
+        trace_ids = {trace.tool_call_id for trace in self.traces}
+        profit_ids = [result.tool_call_id for result in self.profit_results]
+        if len(set(profit_ids)) != len(profit_ids):
+            raise ValueError("PROFIT_TRACE_BINDING")
+        if any(identifier not in trace_ids for identifier in profit_ids):
+            raise ValueError("PROFIT_TRACE_BINDING")
+        if any(not result.complete for result in self.profit_results):
+            raise ValueError("PROFIT_INCOMPLETE_DISCLOSURE")
+        if self.status != "complete" and self.profit_results:
+            raise ValueError("FAILURE_DISCLOSURE")
+        if self.status == "complete":
+            bound = {result.tool_call_id for result in self.results} | set(profit_ids)
+            if bound != trace_ids:
+                raise ValueError("TRACE_RESULT_BINDING")
+        return self
+
+    @classmethod
+    def from_agent_outcome(cls, value: AgentOutcome) -> "AgentResult":
+        return cls(
+            status=value.status,
+            run_id=value.run_id,
+            turn_id=1,
+            model_calls=value.model_calls,
+            tool_calls=value.tool_calls,
+            scanned_rows=value.scanned_rows,
+            traces=value.traces,
+            results=tuple(result for result in value.results if isinstance(result, ReadResult)),
+            profit_results=tuple(
+                result for result in value.results if isinstance(result, ProfitResult)
+            ),
+            evidence_refs=value.evidence_refs,
+            claims=value.claims,
+            clarification_options=value.clarification_options,
+            provenance_summary=value.provenance_summary,
+            budget=value.budget,
+            evidence_mode=value.evidence_mode,
+        )
+
+    def outcome(self) -> "Outcome":
+        # M3 询单 Outcome 不承载 A3 结果；显式拒绝而不是静默降级。
+        raise TypeError("AGENT_RESULT_NOT_INQUIRY_OUTCOME")
+
+    @classmethod
+    def from_outcome(cls, value: Outcome) -> "AgentResult":
+        raise TypeError("AGENT_RESULT_REQUIRES_AGENT_OUTCOME")
+
+    @classmethod
+    def safe_failure(cls, known: ResultPayload | None) -> "AgentResult":
+        raise TypeError("AGENT_RESULT_NOT_INQUIRY_OUTCOME")
+
+
+def evidence_key(*parts: object) -> str:
+    encoded = json.dumps(parts, sort_keys=True, ensure_ascii=True, default=str).encode()
+    return hashlib.sha256(encoded).hexdigest()

@@ -2,16 +2,19 @@
 
 from dataclasses import asdict
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from commerceops.application.commerce.readonly_inquiry_contracts import (
     Claim,
     ProductMatch,
+    ProvenanceEntry,
     ReadResult,
     Strict,
+    TurnBudget,
     Window,
 )
 from commerceops.application.commerce.readonly_inquiry_executor import Outcome, Trace
@@ -74,6 +77,13 @@ class ResultPayload(Strict):
     clarification_options: tuple[ProductMatch, ...] = Field(max_length=100)
     evidence_mode: Literal["offline_stub"] = "offline_stub"
     workflow_version: Literal["p6-readonly-inquiry-v1"] = WORKFLOW
+    # C-06 加法扩展：默认缺省、不进 JSON schema、不参与序列化，M3 既有载荷逐字节不变。
+    run_id: Annotated[UUID | None, SkipJsonSchema()] = Field(default=None, exclude=True)
+    turn_id: Annotated[int, SkipJsonSchema()] = Field(default=1, ge=1, exclude=True)
+    provenance_summary: Annotated[tuple[ProvenanceEntry, ...], SkipJsonSchema()] = Field(
+        default=(), max_length=8, exclude=True
+    )
+    budget: Annotated[TurnBudget | None, SkipJsonSchema()] = Field(default=None, exclude=True)
 
     @classmethod
     def from_outcome(cls, value: Outcome) -> "ResultPayload":

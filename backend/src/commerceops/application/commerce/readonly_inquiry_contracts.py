@@ -27,6 +27,32 @@ class Window(Strict):
         return self
 
 
+ProvenanceKind = Literal[
+    "synthetic",
+    "imported_synthetic",
+    "test_store_api",
+    "derived",
+    "derived_simulation",
+    "reference_document",
+    "internal_runtime",
+]
+
+
+class ProvenanceEntry(Strict):
+    """按来源计数摘要的一项（C-06）；排序与去重由构造方保证。"""
+
+    kind: ProvenanceKind
+    count: int = Field(ge=1, le=1_000_000)
+
+
+class TurnBudget(Strict):
+    """运行级预算上限（C-06）；实际使用量由信封顶层计数字段承载。"""
+
+    model_calls_limit: int = Field(ge=0, le=3)
+    tool_calls_limit: int = Field(ge=0, le=4)
+    elapsed_ms: int = Field(ge=0)
+
+
 class ProductsArgs(Strict):
     query: str = Field(min_length=1, max_length=200)
 
