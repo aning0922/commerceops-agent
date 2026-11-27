@@ -70,7 +70,9 @@ def allocations_for(shop: str) -> tuple[dto.FreightAllocation, ...]:
 
 def profit_source(shop: str) -> SyntheticProfitSource:
     labels = {
-        f"{record.shop_key}/{record.sku.casefold()}": record.sku for record in r5.listing_records()
+        f"{record.shop_key}/{record.sku.casefold()}": record.sku
+        for record in r5.listing_records()
+        if record.shop_key == shop
     }
     dataset = ProfitDataset(
         shop_key=shop,
@@ -94,12 +96,12 @@ def facade() -> MockReadFacade:
     return MockReadFacade(MockCommerce(commerce_fixture()))
 
 
-def default_tools(profit_shop: str = "shop-b") -> ToolRegistry:
+def default_tools(profit_shop: str = "shop-a") -> ToolRegistry:
     return default_registry(facade(), profit_source(profit_shop))
 
 
-def single_tool(profit_shop: str, cap: int) -> ToolRegistry:
-    """仅注册利润工具，用于单域与预算边界测试。"""
+def profit_registry(source: SyntheticProfitSource, cap: int = 2) -> ToolRegistry:
+    """仅注册利润工具，用于单域、跨店与预算边界测试。"""
 
     registry = ToolRegistry()
     registry.register(
@@ -116,10 +118,40 @@ def single_tool(profit_shop: str, cap: int) -> ToolRegistry:
                 max_calls_per_turn=cap,
                 max_rows_per_call=10_000,
             ),
-            port=ProfitTool(profit_source(profit_shop)),
+            port=ProfitTool(source),
         )
     )
     return registry
+
+
+def single_tool(profit_shop: str, cap: int) -> ToolRegistry:
+    return profit_registry(profit_source(profit_shop), cap)
+
+
+def shop_a_complete_source() -> SyntheticProfitSource:
+    """shop-a 补齐缺失成本后 COMPLETE，并保留 600 全店头程（期望值在测试手写）。"""
+
+    base = profit_source("shop-a").dataset
+    extra = dto.CostRecord(
+        sku_key="shop-a/sku-a3",
+        unit_cost="100",
+        currency="TWD",
+        basis="imported_synthetic",
+        source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest="b" * 64, row=2),
+    )
+    return SyntheticProfitSource(
+        ProfitDataset(
+            shop_key=base.shop_key,
+            currency=base.currency,
+            timezone=base.timezone,
+            binding=base.binding,
+            observed_at=base.observed_at,
+            lines=base.lines,
+            costs=base.costs + (extra,),
+            allocations=base.allocations,
+            labels=base.labels,
+        )
+    )
 
 
 class AllowIdentity:
@@ -136,7 +168,7 @@ class AllowIdentity:
 
 def context(
     *,
-    shop_key: str = "shop-b",
+    shop_key: str = "shop-a",
     question: str = "比较上月利润与库存",
     initial_skus: tuple[str, ...] = COMMERCE_SKUS,
 ) -> AgentContext:

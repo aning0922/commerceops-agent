@@ -54,6 +54,14 @@
   `provenance`（按 C-01 词表计数）、完整 `ProfitContribution`。PARTIAL 时贡献类事实值为
   `None` 并标 `VALUE_UNKNOWN`，结果仍 `complete=True`（读取成功、事实诚实为未知），
   结果级标 `PARTIAL_CONTRIBUTION`；未知绝不写零。
+- 口径（审查 P1-01/P2-02）：`skus=()` 表示**全店**——结算行、成本与全店头程分摊全部保留，
+  不得把分摊过滤为空；非空时才按 SKU 过滤结算行/成本，并对每个头程分摊只保留命中的行、
+  其余额进 `residual`（不计入已分摊头程）。shop-a 金标：空集 `inbound_freight_allocated=600`、
+  `known_subtotal=3500`、`contribution=None(PARTIAL)`；补齐缺失成本后 COMPLETE
+  `cogs=3630`、`contribution=-130`（同 600 头程）。
+- `ToolSummary.status`（审查 P2-02）：`complete=True` 且无结果级质量标记 → `"ok"`；
+  带质量标记（如 `PARTIAL_CONTRIBUTION`）→ `"partial"`。它是**业务质量**投影，
+  不是传输状态；未知数值仍以事实 `VALUE_UNKNOWN` 与完整的 `ProfitContribution` 披露。
 - C-05 语义：模型端口只收到 `ToolSummary`（结果引用 + 摘要 + 事实 id/值），
   不含 provenance 内部结构；最终数值以 `AgentResult` 中的后端结果为权威。
 
@@ -65,11 +73,14 @@
 2. 解析严格 JSON 决策（≤64 KiB、拒绝重复键）；`Final` 的 `evidence_refs` 必须全部来自
    已知事实 id，`claims` 引用集合必须与之相等，compare 规则沿用 M3；
 3. `ToolRequest` 逐项校验：工具在注册表、effect 允许、逐工具调用上限、`based_on` ⊆ 已知调用；
-   执行前、执行后各复核一次调用级权限（撤权结果不进下一轮）；
+   **利润期间必须在上下文期间内（`period_from ≥ context.period_from` 且
+   `period_to ≤ context.period_to`），且日期跨度 ≤30 天**，越界在授权后、执行前以
+   `invalid_response` 停止；执行前、执行后各复核一次调用级权限（撤权结果不进下一轮）；
 4. 结果身份校验（店铺/来源绑定/`tool_call_id`；利润另校验 `shop_key` 与利润来源摘要）、
-   SKU 上界 100、窗口跨度 ≤30 天、事实 id 全局不重复；
+   SKU 上界 100、订单窗口跨度 ≤30 天、事实 id 全局不重复；
 5. 预算上限不得宽于合同：`model_calls ≤ 3`、`tool_calls ≤ 4`、`scanned_rows ≤ 10 000`、
-   `deadline ≤ 60s`（`TurnLimits` 构造即拒超限）；超限一律 `budget_exceeded`，
+   `deadline ≤ 60s`（`TurnLimits` 构造即拒超限）；工具行容量超限
+   （`ToolCapacityExceeded`）与一切超限一律 `budget_exceeded`，不伪装成来源不完整；
    失败响应不携带 `results`/`evidence_refs`/`claims`，但保留已成功调用的轨迹。
 6. 轨迹 `AgentTrace`：`tool_call_id`、工具名、域、`args_hash`（参数规范 JSON 的 SHA-256）、
    `based_on`、`result_ref`（结果快照摘要）——第二次调用为何发生可核对。
@@ -77,6 +88,9 @@
 G1 场景（离线 stub）：`commerce.read_inventory` →（`based_on=["c1"]`）`commerce.read_orders`。
 订单调用的 SKU 集合与 7 天窗口终点均取自库存结果（`sku_keys` 与 `as_of`），
 域集合 `{inventory, orders}` 命中“利润/订单/库存”中的两域；测试逐项断言。
+P2-01 场景（同轮跨注册表）：`r5.read_profit`（shop-a 全店）→（`based_on=["m1"]`）
+`commerce.read_inventory`，域集合 `{profit, inventory}`，证明 R5 与 M3 两类工具可在同一轮
+组合；“跨两域”口径指利润/订单/库存三域中任两域，不限于 M3 commerce。
 
 ## 5. `ResultPayload` 加法扩展（C-06，A3-G3）
 
@@ -100,9 +114,9 @@ G1 场景（离线 stub）：`commerce.read_inventory` →（`based_on=["c1"]`�
 
 ### 6.1 离线 stub（`agent/stub.py`）
 
-确定性脚本化“模型”，无网络、无随机、无时钟：模式 `profit`、`cross_domain`、
+确定性脚本化“模型”，无网络、无随机、无时钟：模式 `profit`、`cross_domain`、`mixed`、
 `never_final`、`never_final_profit`。输出与真实端口同一严格 JSON 通道，因此 stub 也走
-loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要（SKU/`as_of`）。
+loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要（SKU/`as_of`/事实引用）。
 
 ### 6.2 真实工具调用适配器（`adapters/model_explanation/tool_calls.py`）
 
@@ -123,13 +137,19 @@ U-01 窗口未签 → **A3-G5 NOT_RUN**；`scripts/r5_agent_demo.py --live` 固�
 
 ## 7. 域与身份边界（如实记录）
 
-- 域词表：`profit`、`orders`、`inventory`、`catalog`、`reports`；跨域 Gate 只统计
-  “利润/订单/库存”三域中的交集。
+- 域词表：`profit`、`orders`、`inventory`、`catalog`、`reports`；跨域 Gate 统计
+  “利润/订单/库存”三域中的任两域（可跨 R5 与 M3 两类注册表工具）。
 - R5 商品身份（`sku_key = shop/sku`）与 commerce-v1 的 `sku/<shop>/<id>/p` 是两套命名空间；
   A-min **不做**跨源 SKU 联接。A3 自建一份手写合成 commerce 夹具（`tests/fixtures/r5/agent/commerce-v1`，
   两商品/两库存/两订单，CNY，`Asia/Taipei`）供 M3 只读工具使用；
   利润场景使用 A1/A2 提交金标（`tests/fixtures/r5/**`，`shop-a` TWD / `shop-b` CNY）。
   两场景均为合成数据，演示与测试分别绑定来源摘要。
+- 店铺一致性（审查 P2-07）：默认上下文 `shop_key="shop-a"` 与 commerce 夹具
+  `shop_id="shop-a"` 对齐；`ProfitDataset` 校验 `shop_key` 非空、标签键必须属于该店前缀
+  （`LABEL_SHOP_MISMATCH`），工具同时校验参数/上下文/数据集三处店铺一致
+  （不一致 → `SHOP_MISMATCH` → `invalid_response`，跨店负例在测试中）。
+- 时区/日期边界（审查 P2-11）：数据源与窗口构造统一经 `shop_timezone`（非法 → 固定码
+  `INVALID_TIMEZONE`）；`period_to=date.max` 无法加一天时以当日最后一刻收口，不溢出。
 - `reports.read` 已注册但依赖服务端既有报告读取端口；离线演示未接线，调用会得到
   `invalid_response`（fail-closed），不影响其余工具。
 
@@ -137,13 +157,14 @@ U-01 窗口未签 → **A3-G5 NOT_RUN**；`scripts/r5_agent_demo.py --live` 固�
 
 | Gate | 落点 |
 |---|---|
-| A3-G1 | `tests/r5/agent/test_loop_offline.py`：两次工具、跨两域、第二次依据第一次结果（SKU/窗口）、轨迹可追溯 |
+| A3-G1 | `tests/r5/agent/test_loop_offline.py`：两次工具、跨两域、第二次依据第一次结果（SKU/窗口）、轨迹可追溯；含 P2-01 跨注册表 `profit → inventory` |
 | A3-G2 | `tests/r5/agent/test_registry.py`：集合仅 read/simulate/draft；写/确认/审批注册被拒；名称扫描 |
 | A3-G3 | `tests/r5/agent/test_payload_compat.py` + M3 原测试：加法字段缺省且 schema/序列化不变 |
-| A3-G4 | `tests/r5/agent/test_budget.py`：模型轮次/工具次数/逐工具上限/注入上限 → `budget_exceeded`，不静默截断 |
+| A3-G4 | `tests/r5/agent/test_budget.py`：模型轮次/工具次数/逐工具上限/注入上限/行容量 → `budget_exceeded`，不静默截断 |
 | A3-G5 | **NOT_RUN**（U-01 未生效）；端口闸门与拒绝路径有离线测试 |
+| 利润口径 | `tests/r5/agent/test_profit_tool.py`：空 SKU 全店 600/3500、COMPLETE+头程 −130、SKU 过滤、跨店/时区/30 天/`date.max` 边界 |
 | A3-G6 | `pytest tests/r5 -m offline`、`pytest -m offline`、`ruff`、`mypy`、`scripts.check_docs` |
-| 安全边界 | `tests/r5/agent/test_access_guards.py`：逐次权限复核、撤权、未知 `based_on`、未注册工具 |
+| 安全边界 | `tests/r5/agent/test_access_guards.py`：逐次权限复核、撤权、未知 `based_on`、未注册工具、利润期间越界/超 30 天 |
 | 模型端口 | `tests/r5/agent/test_tool_calls_adapter.py`：离线解析、U-01 构造/过期拒绝、预算拒绝、原生 tool_calls 拒绝 |
 | 演示 | `tests/r5/agent/test_demo.py`：离线确定性输出；live 显式 NOT_RUN |
 

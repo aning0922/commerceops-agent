@@ -34,9 +34,11 @@ from commerceops.application.r5.agent.contracts import (
     ProfitFact,
     ProfitMetric,
     ProfitResult,
+    ToolCapacityExceeded,
     evidence_key,
 )
 from commerceops.application.r5.agent.registry import ToolBinding, ToolRegistry, ToolSpec
+from commerceops.domain.commerce_values import shop_timezone
 
 BASIS_TO_SOURCE: dict[str, ProvenanceKind] = {
     "settlement_row": "imported_synthetic",
@@ -93,17 +95,27 @@ class SyntheticProfitSource:
             raise ValueError("INVALID_DATASET_BINDING")
         if dataset.observed_at.utcoffset() is None:
             raise ValueError("INVALID_OBSERVED_AT")
-        ZoneInfo(dataset.timezone)
+        if type(dataset.shop_key) is not str or not dataset.shop_key:
+            raise ValueError("INVALID_SHOP_KEY")
+        shop_timezone(dataset.timezone)
+        prefix = f"{dataset.shop_key}/"
+        if any(not key.startswith(prefix) for key in dataset.labels):
+            raise ValueError("LABEL_SHOP_MISMATCH")
         self.dataset = dataset
 
     def contribution(self, args: ProfitArgs) -> dto.ProfitContribution:
         skus = frozenset(args.skus)
         lines = tuple(line for line in self.dataset.lines if not skus or line.sku_key in skus)
         costs = tuple(cost for cost in self.dataset.costs if not skus or cost.sku_key in skus)
-        allocations = tuple(
-            filtered
-            for allocation in self.dataset.allocations
-            if (filtered := filter_allocation(allocation, skus)) is not None
+        # 空 SKU 集 = 全店口径：头程必须保留全部分摊，不能过滤成空。
+        allocations = (
+            self.dataset.allocations
+            if not skus
+            else tuple(
+                filtered
+                for allocation in self.dataset.allocations
+                if (filtered := filter_allocation(allocation, skus)) is not None
+            )
         )
         return compute.contribution(
             shop_key=args.shop_key,
@@ -128,9 +140,13 @@ class SyntheticProfitSource:
 
 
 def _window_for(args: ProfitArgs, timezone: str) -> Window:
-    zone = ZoneInfo(timezone)
+    zone = ZoneInfo(shop_timezone(timezone))
     start = datetime.combine(args.period_from, time.min, tzinfo=zone)
-    end = datetime.combine(args.period_to + timedelta(days=1), time.min, tzinfo=zone)
+    try:
+        end = datetime.combine(args.period_to + timedelta(days=1), time.min, tzinfo=zone)
+    except OverflowError:
+        # date.max 无法加一天：以当日最后一刻收口，保持 start < end。
+        end = datetime.combine(args.period_to, time.max, tzinfo=zone)
     return Window(start=start, end=end)
 
 
@@ -169,16 +185,21 @@ class ProfitTool:
             raise ValueError("SHOP_MISMATCH")
         rows = self._source.scanned_rows()
         as_of = dataset.observed_at
+        if args.period_from < context.period_from or args.period_to > context.period_to:
+            return _incomplete(context, call, "PERIOD_OUT_OF_CONTEXT", rows, as_of)
         if rows > rows_remaining:
-            return _incomplete(context, call, "CAPACITY_LIMIT", rows_remaining, as_of)
+            # 容量需以预算终止码上报，不能伪装成来源不完整。
+            raise ToolCapacityExceeded("CAPACITY_LIMIT")
         unknown = frozenset(args.skus) - self._source.known_skus()
         if unknown:
             return _incomplete(context, call, "SKU_NOT_FOUND", rows, as_of)
         try:
             value = self._source.contribution(args)
+            window = _window_for(args, dataset.timezone)
         except dto.LedgerRejected as exc:
             return _incomplete(context, call, exc.code, rows, as_of)
-        window = _window_for(args, dataset.timezone)
+        except (ValueError, OverflowError):
+            return _incomplete(context, call, "INVALID_PERIOD", rows, as_of)
         facts: list[ProfitFact] = []
         components: tuple[tuple[ProfitMetric, str | None, str], ...] = (
             ("net_sales", value.net_sales, AMOUNT_UNIT),

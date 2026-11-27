@@ -54,6 +54,21 @@ def test_per_tool_call_cap_stops_repeat_invocations() -> None:
     assert AgentResult.from_agent_outcome(outcome).results == ()
 
 
+def test_profit_row_capacity_maps_to_budget_exceeded() -> None:
+    """P2-08：行容量超限必须以 budget_exceeded 终止，不得伪装成来源不完整。"""
+
+    outcome = support.run(
+        OfflineStubChooser("profit"),
+        registry=support.single_tool("shop-b", 2),
+        agent_context=support.context(shop_key="shop-b", initial_skus=()),
+        limits=TurnLimits(scanned_rows=5),
+    )
+
+    assert outcome.status == "budget_exceeded"
+    assert outcome.tool_calls == 0
+    assert outcome.results == ()
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

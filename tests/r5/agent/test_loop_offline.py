@@ -73,6 +73,39 @@ def test_cross_domain_result_serializes_as_agent_result() -> None:
     assert restored == result
 
 
+def test_mixed_registries_profit_then_inventory_cross_domains() -> None:
+    """P2-01：同一轮内跨 R5 利润与 M3 commerce 注册表。"""
+
+    outcome = support.run(OfflineStubChooser("mixed"))
+
+    assert outcome.status == "complete"
+    assert outcome.model_calls == 3
+    assert outcome.tool_calls == 2
+    domains = [trace.domain for trace in outcome.traces]
+    assert domains == ["profit", "inventory"]
+    assert outcome.traces[0].based_on == ()
+    assert outcome.traces[1].based_on == ("m1",)
+    names = [trace.name for trace in outcome.traces]
+    assert names == ["r5.read_profit", "commerce.read_inventory"]
+    profit, inventory = outcome.results
+    assert isinstance(profit, ProfitResult) and isinstance(inventory, ReadResult)
+    assert profit.shop_key == "shop-a"
+    assert {fact.metric: fact.value for fact in profit.facts}["known_subtotal"] == "3500"
+    stock = {
+        fact.sku_key: fact.value for fact in inventory.facts if fact.metric == "available_stock"
+    }
+    assert stock == {"sku/shop-a/100/p": "12", "sku/shop-a/101/p": "3"}
+    assert len(outcome.evidence_refs) == 2
+    assert [(entry.kind, entry.count) for entry in outcome.provenance_summary] == [
+        ("derived", 13),
+        ("imported_synthetic", 4),
+        ("synthetic", 4),
+    ]
+    result = support.result(outcome)
+    assert result.profit_results == (profit,)
+    assert len(result.results) == 1
+
+
 def test_profit_single_domain_uses_r5_golden_facts() -> None:
     outcome = support.run(
         OfflineStubChooser("profit"),

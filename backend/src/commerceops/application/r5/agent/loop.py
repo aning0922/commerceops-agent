@@ -37,6 +37,7 @@ from commerceops.application.r5.agent.contracts import (
     ProfitCall,
     ProfitFact,
     ProfitResult,
+    ToolCapacityExceeded,
     ToolRequest,
     ToolSummary,
     parse_agent_choice,
@@ -268,18 +269,29 @@ async def run_turn(
                 raise Stop("invalid_response")
             if isinstance(call, (OrdersCall, InventoryCall, ProfitCall)):
                 bounds(call.args.skus, call.args.windows if isinstance(call, OrdersCall) else ())
+            if isinstance(call, ProfitCall):
+                # 利润期间必须落在上下文期间内，且跨度 ≤30 天（与窗口上界一致）。
+                if (
+                    call.args.period_from < context.period_from
+                    or call.args.period_to > context.period_to
+                    or (call.args.period_to - call.args.period_from).days > 30
+                ):
+                    raise Stop("invalid_response")
             if isinstance(call, OrdersCall) and rows >= limits.scanned_rows:
                 raise Stop("budget_exceeded")
             await authorize(call)
-            result = await bounded(
-                partial(
-                    binding.port.read,
-                    context,
-                    call,
-                    deadline=deadline,
-                    rows_remaining=limits.scanned_rows - rows,
+            try:
+                result = await bounded(
+                    partial(
+                        binding.port.read,
+                        context,
+                        call,
+                        deadline=deadline,
+                        rows_remaining=limits.scanned_rows - rows,
+                    )
                 )
-            )
+            except ToolCapacityExceeded:
+                raise Stop("budget_exceeded") from None
             result = (
                 ProfitResult.model_validate_json(result.model_dump_json())
                 if isinstance(result, ProfitResult)

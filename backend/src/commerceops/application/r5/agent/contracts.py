@@ -99,6 +99,14 @@ class ModelPortError(RuntimeError):
         super().__init__(code)
 
 
+class ToolCapacityExceeded(RuntimeError):
+    """工具行容量超限：必须以 budget_exceeded 终止，不得伪装成来源不完整。"""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
 class ProfitArgs(Strict):
     shop_key: dto.ShopKey
     period_from: date
@@ -232,6 +240,9 @@ def summarize(
     result: ReadResult | ProfitResult, name: AgentToolName, domain: Domain
 ) -> ToolSummary:
     flags = tuple(result.quality_flags)
+    # status 描述结果是否带业务质量标记：PARTIAL 贡献等已知质量标记 → "partial"；
+    # 传输失败（complete=False）不会进入摘要（loop 先停）。
+    status: Literal["ok", "partial"] = "ok" if result.complete and not flags else "partial"
     if isinstance(result, ProfitResult):
         facts = tuple(
             SummaryFact(
@@ -248,7 +259,7 @@ def summarize(
             tool_call_id=result.tool_call_id,
             name=name,
             domain=domain,
-            status="ok" if result.complete else "partial",
+            status=status,
             snapshot_id=result.snapshot_id,
             as_of=result.as_of,
             scanned_rows=result.scanned_rows,
@@ -272,7 +283,7 @@ def summarize(
         tool_call_id=result.tool_call_id,
         name=name,
         domain=domain,
-        status="ok" if result.complete else "partial",
+        status=status,
         snapshot_id=result.snapshot_id,
         as_of=result.as_of,
         scanned_rows=result.scanned_rows,

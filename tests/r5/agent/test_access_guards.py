@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import date
 from typing import Literal
 
 import pytest
@@ -104,6 +105,67 @@ def test_unknown_tool_name_is_denied() -> None:
         }
     )
     outcome = support.run(OffScriptChooser(raw))
+
+    assert outcome.status == "invalid_response"
+    assert outcome.tool_calls == 0
+
+
+def test_profit_period_outside_context_is_rejected() -> None:
+    """P1-02：模型请求超出上下文期间 → 停止，不得 complete。"""
+
+    raw = json.dumps(
+        {
+            "kind": "call_tool",
+            "intent": "readonly_inquiry",
+            "based_on": [],
+            "call": {
+                "tool_call_id": "x1",
+                "name": "r5.read_profit",
+                "args": {
+                    "shop_key": "shop-a",
+                    "period_from": "2020-01-01",
+                    "period_to": "2026-12-31",
+                    "skus": [],
+                },
+            },
+        }
+    )
+    outcome = support.run(
+        OffScriptChooser(raw),
+        registry=support.profit_registry(support.profit_source("shop-a"), 2),
+    )
+
+    assert outcome.status == "invalid_response"
+    assert outcome.tool_calls == 0
+    assert outcome.results == ()
+
+
+def test_profit_period_span_over_30_days_is_rejected() -> None:
+    raw = json.dumps(
+        {
+            "kind": "call_tool",
+            "intent": "readonly_inquiry",
+            "based_on": [],
+            "call": {
+                "tool_call_id": "x1",
+                "name": "r5.read_profit",
+                "args": {
+                    "shop_key": "shop-a",
+                    "period_from": "2026-01-01",
+                    "period_to": "2026-03-31",
+                    "skus": [],
+                },
+            },
+        }
+    )
+    wide = support.context().model_copy(
+        update={"period_from": date(2026, 1, 1), "period_to": date(2026, 3, 31)}
+    )
+    outcome = support.run(
+        OffScriptChooser(raw),
+        registry=support.profit_registry(support.profit_source("shop-a"), 2),
+        agent_context=wide,
+    )
 
     assert outcome.status == "invalid_response"
     assert outcome.tool_calls == 0

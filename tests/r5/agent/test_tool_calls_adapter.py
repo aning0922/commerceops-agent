@@ -96,7 +96,7 @@ def test_offline_probe_returns_strict_json_channel() -> None:
         }
     ]
     user = json.loads(bodies[0]["messages"][1]["content"])
-    assert user["context"]["shop_key"] == "shop-b"
+    assert user["context"]["shop_key"] == "shop-a"
     assert {tool["name"] for tool in user["tools"]} == set(support.default_tools().names())
     assert user["results"] == []
     # 目录里的工具效果只允许只读类。
