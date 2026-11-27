@@ -23,6 +23,12 @@
 `workflows/**`、`application/replenishment/**`、审批/回执表、`0001–0025` 迁移、
 `.github/workflows/**`、锁文件、`.gitleaks.toml`、`AGENTS.md`、`docs/STATUS.md`、CI/Compose。
 
+**经产品 owner 书面授权的唯一白名单外改动**（2026-11-27，回答“授权加一行排除”）：
+`tests/test_p4_migration_diagnostic.py` 的 d97 冻结闭包排除元组新增 `"0026_"`。该测试按既有
+逐迁移维护方式，把当前迁移文件名集合与冻结快照比对；不加此行时新增 0026 会使离线回归
+G-REG 失败（基线 bf77e9a 上该测试通过，差分确认由新增迁移唯一导致）。改动仅一行，不触碰
+快照、断言逻辑或其他历史迁移。
+
 分层注意：基建层 `infrastructure/**` 不在白名单，因此 0026 的读写适配器放在
 `application/r5/store.py`（使用现有 `infrastructure.database.connect`），仅导入/回执
 持久化使用，不含业务规则；业务规则在 `ledger.py`/`compute.py` 纯函数中。

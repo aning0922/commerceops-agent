@@ -464,6 +464,7 @@ def test_fixed_d97_closure_hashes_and_isolated_imports_are_offline(tmp_path: Pat
                 "0023_",
                 "0024_",
                 "0025_",
+                "0026_",
             )
         )
     }
