@@ -253,3 +253,53 @@ G5 准备切片（`73964b7` 相对 `e42e0ce`）：`adapters/model_explanation/to
 2. 已验证 tokenizer 剖面对首轮提示的容量限制（live 前预检 `PROMPT_PROFILE_DENIED`
    即拒绝）：窗口内若提示超限则不发请求并记 NOT_RUN。
 3. `r5-a3-review` 对 `36821b4..73964b7`（G5 准备）的增量复核待执行。
+
+---
+
+## 8. G5 准备复核修复增量（P1×2，受测 SHA `a131644`）
+
+**受测 SHA**：`a131644abb5b33b82f23c226e50c10aebd1e9fd9`（tree `a9629e3ce4a31a4d3d479c75c2139772ca0af003`，分支同上）
+**增量范围**：`73964b7..a131644`（含证据提交 `6442610`）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+§1–§7 绑定历史 SHA 的结果保持不变；本节为复核修复证据。**G5 实际执行仍 NOT_RUN**。
+
+### 8.1 复核项与修复
+
+| 项 | 修复 | 验证 |
+|---|---|---|
+| P1-01 模型输入泄露内部工具名 | `ToolSummary.name` 改为 `ModelToolName`；loop 用模型请求的可见名调用 `summarize`（内部 canonical 名只留在 `AgentTrace`/后端） | `test_model_tools.py`：记录型 chooser 跑 mixed 全链，第二轮 prompt 的 `results[*].name` 全在 4 个可见名内，内部名（`commerce.read_*`、`reports.read`、`r5.read_profit`）不出现在 `build_tool_messages` 载荷 |
+| P1-02 live 可绕过台账 | live（`offline_transport is None`）构造要求 `ledger` 为 `G5Ledger` 且 `admission is ledger`，否则固定码 `LEDGER_REQUIRED`；离线 MockTransport 仍可选 | `test_tool_calls_adapter.py::test_live_requires_g5_ledger_as_admission`：有效 grant + 窗口内 + 无 ledger → 拒绝；ledger 与 stub admission 不一致 → 拒绝；`admission is ledger` → 构造成功；**均不发起请求** |
+
+### 8.2 增量 Gate（均绑定 a131644）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| P1-01 | `uv run --frozen python -m pytest tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 9 passed | 0.23s |
+| P1-02 | `… tests/r5/agent/test_tool_calls_adapter.py -m offline -q` | 0 | 8 passed | 0.27s |
+| R5 台账 | `… tests/r5/agent/test_g5_ledger.py -m offline -q` | 0 | 17 passed | 0.20s |
+| R6 预检 | `… tests/r5/agent/test_g5_preflight.py -m offline -q` | 0 | 12 passed | 2.24s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 141 passed / 8 deselected | 0.96s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.21s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4887 passed / **1 failed** / 784 deselected | 1289.31s（21:29；13:04:40→13:26:10Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1030 files / 658 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 0 | 2168 reviewed；blocking 0 | — |
+
+唯一失败仍为基线 tzdata；原始 EXIT=1 保留。G5 仍 **NOT_RUN**（窗口未到 + 增量复核未完成）；
+未调用 provider、未读取真实 key、默认台账未创建。
+
+### 8.3 增量改动（`a131644` 相对 `6442610`，7 文件，116+/20−，全部白名单内）
+
+`adapters/model_explanation/tool_calls.py`、`application/r5/agent/{contracts,loop}.py`、
+`tests/r5/agent/{test_model_tools.py,test_profit_tool.py,test_tool_calls_adapter.py}`、
+`docs/r5/A3_DESIGN.md`。未改：M3 行为/既有测试、迁移、frontend/workflows/entrypoints/CI/锁、`deepseek.py`。
+
+### 8.4 资源与清理
+
+无新 PG/容器/卷/端口/网络；无真实模型/平台请求；未创建或读取真实 key。
+
+### 8.5 未解决项
+
+1. G5 真实两次跨域调用与逐调用证据：窗口 2026-11-28T02:00–04:00Z 内且复核通过后执行；否则 NOT_RUN、不续窗。
+2. 窗口内执行需 `--grant` 与 `--pricing`；tokenizer 剖面超限即拒绝（不发请求）。
+3. `r5-a3-review` 对 `73964b7..a131644` 的增量复核待执行。
