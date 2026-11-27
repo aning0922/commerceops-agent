@@ -1,16 +1,34 @@
-"""R5 A3 离线演示入口：确定性 stub 跑单轮多步；live 在 U-01 生效前显式拒绝。"""
+"""R5 A3 演示与 G5 入口：默认离线；live 仅 U-01 窗口内且预检通过，预检不发起请求。"""
 
 import argparse
 import asyncio
 import json
 import sys
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+from commerceops.adapters.model_explanation.tool_calls import (
+    ToolCallModelAdapter,
+    build_tool_messages,
+)
+from commerceops.adapters.model_explanation.tool_ledger import (
+    DEFAULT_LEDGER_PATH,
+    G5Ledger,
+    LedgerError,
+    U01ConfigMismatch,
+    U01NotEffective,
+    load_grant,
+    preflight,
+)
 from commerceops.application.commerce.readonly_inquiry_contracts import ReadResult
+from commerceops.application.model_explanation.contracts import Pricing
 from commerceops.application.r5.agent.contracts import AgentResult, ProfitResult
 from commerceops.application.r5.agent.loop import CONTRACT_LIMITS, run_turn
 from commerceops.application.r5.agent.stub import OfflineStubChooser
+from pydantic import SecretStr
 
 from tests.r5.agent import support
 
@@ -104,29 +122,152 @@ def run(scenario: str) -> dict[str, Any]:
     }
 
 
-def _live() -> int:
-    # 真实模型调用受 U-01 管：窗口未签时不得构造 live 端口，也不读取任何 key。
-    print(
-        json.dumps(
-            {
-                "status": "NOT_RUN",
-                "reason": "U01_NOT_EFFECTIVE",
-                "detail": "真实模型窗口未签；离线 stub 不受此限",
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-        )
-    )
+def _emit(payload: dict[str, Any]) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def _not_run(reason: str, detail: str) -> int:
+    _emit({"status": "NOT_RUN", "reason": reason, "detail": detail})
     return 2
 
 
+def _preflight(arguments: argparse.Namespace) -> int:
+    if not arguments.grant or not arguments.key_file:
+        return _not_run("U01_GRANT_REQUIRED", "预检需要 --grant 与 --key-file；未读取 key")
+    try:
+        grant = load_grant(arguments.grant)
+        ledger = G5Ledger(arguments.ledger, grant)
+        report = preflight(grant, arguments.key_file, ledger)
+    except (U01ConfigMismatch, LedgerError) as exc:
+        return _not_run("PREFLIGHT_FAILED", str(exc))
+    _emit(
+        {
+            "status": "READY" if report.ok else "NOT_READY",
+            "window": report.window,
+            "checks": [
+                {"name": check.name, "ok": check.ok, "detail": check.detail}
+                for check in report.checks
+            ],
+            "key_read": False,
+            "actual_provider_requests": 0,
+        }
+    )
+    return 0 if report.ok else 2
+
+
+def _pricing(path: Any) -> Pricing:
+    raw = json.loads(path.read_text())
+    return Pricing(
+        version=str(raw["version"]),
+        input_per_million=Decimal(str(raw["input_per_million"])),
+        output_per_million=Decimal(str(raw["output_per_million"])),
+    )
+
+
+def _live(arguments: argparse.Namespace) -> int:
+    # 真实模型调用受 U-01 管：无 grant 时不读 key、不发起请求。
+    if not arguments.grant:
+        return _not_run("U01_NOT_EFFECTIVE", "未提供 U-01 授权文件；离线 stub 不受此限")
+    if not arguments.key_file:
+        return _not_run("U01_NOT_EFFECTIVE", "未提供 key 文件路径；未读取 key")
+    try:
+        grant = load_grant(arguments.grant)
+    except U01ConfigMismatch as exc:
+        return _not_run("U01_CONFIG_MISMATCH", str(exc))
+    now = datetime.now(UTC)
+    status = grant.window_status(now)
+    if status != "ACTIVE":
+        return _not_run("U01_WINDOW_NOT_OPEN", f"当前窗口状态 {status}；不续窗、不预读 key")
+    if not arguments.pricing:
+        return _not_run("PRICING_REQUIRED", "live 需要 --pricing；未发起请求")
+    try:
+        ledger = G5Ledger(arguments.ledger, grant)
+        report = preflight(grant, arguments.key_file, ledger, now=now)
+    except (U01ConfigMismatch, LedgerError) as exc:
+        return _not_run("PREFLIGHT_FAILED", str(exc))
+    if not report.ok:
+        return _not_run("PREFLIGHT_FAILED", "预检未通过；未读取 key、未发起请求")
+    from commerceops.infrastructure.p204_token_counter import VerifiedTextCounter
+
+    key = SecretStr(arguments.key_file.read_text().strip())
+    registry = support.default_tools()
+    catalog = registry.model_catalog()
+    context = support.context()
+    counter = VerifiedTextCounter()
+    try:
+        counter.render(build_tool_messages(context, (), catalog))
+    except ValueError:
+        return _not_run("PROMPT_PROFILE_DENIED", "首轮提示超出已验证 tokenizer 剖面")
+    try:
+        adapter = ToolCallModelAdapter(
+            api_key=key,
+            catalog=catalog,
+            grant=grant,
+            token_counter=counter,
+            admission=ledger,
+            pricing=_pricing(arguments.pricing),
+            ledger=ledger,
+        )
+    except (U01NotEffective, U01ConfigMismatch, ValueError) as exc:
+        return _not_run(
+            "U01_NOT_EFFECTIVE" if isinstance(exc, U01NotEffective) else "PREFLIGHT_FAILED",
+            "适配器构造被拒绝；未发起请求",
+        )
+    outcome = asyncio.run(
+        run_turn(
+            context,
+            adapter,
+            support.AllowIdentity(),
+            registry,
+            run_id=uuid5(NAMESPACE_URL, f"r5-g5-live/{grant.window_id}/{now.isoformat()}"),
+            limits=CONTRACT_LIMITS,
+        )
+    )
+    result = AgentResult.from_agent_outcome(outcome)
+    _emit(
+        {
+            "mode": "live",
+            "window_id": grant.window_id,
+            "status": result.status,
+            "result": result.model_dump(mode="json"),
+            "calls": [
+                {
+                    "request_id": reply.request_id,
+                    "returned_model": reply.returned_model,
+                    "usage": None if reply.usage is None else reply.usage.__dict__,
+                    "latency_ms": reply.latency_ms,
+                    "cost_estimate": None
+                    if reply.cost_estimate is None
+                    else str(reply.cost_estimate),
+                    "stop_required": reply.stop_required,
+                    "error_code": reply.error_code,
+                    "evidence_mode": reply.evidence_mode,
+                }
+                for reply in adapter.replies
+            ],
+            "ledger": str(arguments.ledger),
+            "key_read": True,
+        }
+    )
+    return 0 if result.status == "complete" else 1
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="R5 A3 Agent 离线演示（无网络/无真实模型）")
+    parser = argparse.ArgumentParser(description="R5 A3 Agent 演示与 G5 预检（默认离线）")
     parser.add_argument("--scenario", choices=SCENARIOS, default="cross-domain")
-    parser.add_argument("--live", action="store_true", help="真实模型入口（U-01 未生效时拒绝）")
+    parser.add_argument("--live", action="store_true", help="窗口内真实模型入口")
+    parser.add_argument("--preflight", action="store_true", help="A3 专用预检；不发起请求")
+    parser.add_argument("--grant", type=Path, default=None)
+    parser.add_argument("--key-file", type=Path, default=None)
+    parser.add_argument("--pricing", type=Path, default=None)
+    parser.add_argument("--ledger", type=Path, default=DEFAULT_LEDGER_PATH)
     args = parser.parse_args(argv)
+    if args.preflight and args.live:
+        parser.error("--preflight 与 --live 互斥")
+    if args.preflight:
+        return _preflight(args)
     if args.live:
-        return _live()
+        return _live(args)
     report = run(args.scenario)
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     return 0 if report["status"] == "complete" else 1

@@ -120,20 +120,61 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
 
 ### 6.2 真实工具调用适配器（`adapters/model_explanation/tool_calls.py`）
 
-- **U-01 闸门**：live 构造必须提供 `U01Grant`（窗口 id + 起止，均带时区）且当前时刻在窗口内，
-  否则 `U01NotEffective`；每次 `choose` 前再次检查窗口（窗口过期 → `U01_NOT_EFFECTIVE`）。
+- **U-01 闸门**：live 构造必须提供 `U01Grant` 且当前时刻在窗口内，否则 `U01NotEffective`；
+  每次 `choose` 前再次检查窗口（窗口过期 → `U01_NOT_EFFECTIVE`）。
   离线探针仅允许显式 `httpx.MockTransport`，标注 `offline_stub`，从不构造真实传输。
 - 不读取任何环境变量或密钥文件；凭据只由调用方以 `SecretStr` 注入；`deepseek.py` 未改，
   复用其 `parse_response`/`remaining`/`safe_label` 与 `MAX_INPUT`/`MAX_OUTPUT` 校验；
   provider 原生 `tool_calls` 字段被既有解析器拒绝，模型必须输出 JSON 信封。
 - 发送前经 `Admission.reserve`（同 M3 预算纪律）；请求体与既有解释器同形
   （固定模型、`thinking disabled`、`stream=false`、`json_object`、`max_tokens=800`）。
-- prompt 版本 `r5-agent-tools-v1` 仅在本适配器与预算台账中使用；目录与结果摘要序列化限长 48 KB。
+- prompt 版本固定 `r5-agent-tool-v1`（U-01 主单 §3）；目录与结果摘要序列化限长 48 KB。
+  每次 `choose` 的 `ModelReply`（request_id/usage/latency/cost/stop/error）保留在
+  `adapter.replies`，供 G5 逐调用证据。
+- 适配器只接受 U-01 §2 的 4 个模型可见工具目录；其他目录（含内部 `reports.read`）构造即拒。
 
-### 6.3 当前证据状态
+### 6.3 U-01 模型工具集、台账与预检（P2-R4/R5/R6）
 
-U-01 窗口未签 → **A3-G5 NOT_RUN**；`scripts/r5_agent_demo.py --live` 固定返回
-`NOT_RUN/U01_NOT_EFFECTIVE`（退出码 2），不读取 key、不触网。
+**工具名（U-01 补充单 §2）**：模型可见集合固定 4 个，loop 将可见名映射回内部注册名执行，
+轨迹仍记录内部执行身份：
+
+| 模型可见名 | 内部注册名 | effect |
+|---|---|---|
+| `get_product_identity` | `commerce.read_products` | read |
+| `get_orders_summary` | `commerce.read_orders` | read |
+| `get_inventory_position` | `commerce.read_inventory` | read |
+| `get_profit_breakdown` | `r5.read_profit` | read |
+
+`reports.read` 保留为内部只读工具；`get_source_health` 未实现——两者**不暴露给模型**，
+模型若输出这些名称会因严格判别解析失败（`invalid_response`），不会执行。
+
+**授权绑定（`tool_ledger.U01Grant`）**：窗口 2026-11-28T02:00–04:00Z、总调用 ≤60、
+总成本 ≤USD 0.30、单 stage ≤USD 0.10、工具清单与 prompt version 全部与签署单一致；
+任一不符 → `U01ConfigMismatch`，构造/预检/加载授权 JSON 均 fail-closed。
+
+**预算台账（`G5Ledger`，仓库外原子 JSON）**：默认 `~/.config/commerceops/r5-g5-ledger.json`
+（0600，临时文件 `fsync` + `os.replace` 原子落盘，`flock` 串行读改写）。每条记录
+`call_id/timestamp_utc/model/prompt_version/stage/input_tokens/output_tokens/cost_estimate/
+cumulative_calls/cumulative_cost/stop_required`；`reserve` 即按上界占用，达 60 次或任一
+预算上限 → 置 `stop_required` 并拒绝；`settle` 回填实际 usage/cost，未知一律记 `null`
+（不记 0）并立即停止。台账不含 key、prompt 或响应原文。
+
+**A3 专用预检（`tool_ledger.preflight` + `scripts/r5_agent_demo.py --preflight`）**：
+验证 grant 字段/窗口状态、工具集、prompt version、ledger 可读未触限且路径可写、
+key 文件存在/常规文件/非符号链接/0600/属主/1–512 字节（仅 stat，不读内容），
+不发起任何请求；输出 `READY/NOT_READY`、窗口状态与逐项检查，`key_read:false`、
+`actual_provider_requests:0`。这与解释器的 `model_probe verify-config` 分开，是其补充而非替代。
+
+**live 入口**：`--live` 无 grant 或无 key-file → `NOT_RUN/U01_NOT_EFFECTIVE`（不读 key）；
+窗口外 → `NOT_RUN/U01_WINDOW_NOT_OPEN`（不构造 ledger、不读 key）；
+窗口内先预检，失败 → `NOT_RUN/PREFLIGHT_FAILED`；通过后才读取 key、构造适配器并发起调用。
+本包不发起任何真实请求。
+
+### 6.4 当前证据状态
+
+U-01 窗口已签（2026-11-28T02:00–04:00Z）但**尚未到达**，且增量复核未完成 →
+**A3-G5 NOT_RUN**。预检/台账/live 闸门的离线测试已覆盖；窗口内且复核通过后才允许真实发送，
+未完成则记 NOT_RUN、不续窗。
 
 ## 7. 域与身份边界（如实记录）
 
@@ -161,7 +202,10 @@ U-01 窗口未签 → **A3-G5 NOT_RUN**；`scripts/r5_agent_demo.py --live` 固�
 | A3-G2 | `tests/r5/agent/test_registry.py`：集合仅 read/simulate/draft；写/确认/审批注册被拒；名称扫描 |
 | A3-G3 | `tests/r5/agent/test_payload_compat.py` + M3 原测试：加法字段缺省且 schema/序列化不变 |
 | A3-G4 | `tests/r5/agent/test_budget.py`：模型轮次/工具次数/逐工具上限/注入上限/行容量 → `budget_exceeded`，不静默截断 |
-| A3-G5 | **NOT_RUN**（U-01 未生效）；端口闸门与拒绝路径有离线测试 |
+| A3-G5 | **NOT_RUN**（窗口已签未到 + 增量复核未完成）；端口闸门、预算台账、A3 预检与 live 拒绝路径有离线测试 |
+| R4 工具集/版本 | `tests/r5/agent/test_model_tools.py`：4 个可见名映射、目录仅 4 项、内部/未列名拒绝、stub 仅说可见名、prompt 版本 |
+| R5 台账 | `tests/r5/agent/test_g5_ledger.py`：grant 字段核验、严格加载、0600 原子文件、60 次/单 stage/总额上限、未知 usage/cost 记 null 并停、无秘密 |
+| R6 预检 | `tests/r5/agent/test_g5_preflight.py`：窗口状态、key 0600/非符号链接/属主/大小、ledger 未触限、脚本 `--preflight` READY、`--live` 无 grant/窗口外/窗口内失败均不读 key 不发请求 |
 | 利润口径 | `tests/r5/agent/test_profit_tool.py`：空 SKU 全店 600/3500、COMPLETE+头程 −130、SKU 过滤、跨店/时区/30 天/`date.max` 边界 |
 | A3-G6 | `pytest tests/r5 -m offline`、`pytest -m offline`、`ruff`、`mypy`、`scripts.check_docs` |
 | 安全边界 | `tests/r5/agent/test_access_guards.py`：逐次权限复核、撤权、未知 `based_on`、未注册工具、利润期间越界/超 30 天 |
@@ -170,6 +214,7 @@ U-01 窗口未签 → **A3-G5 NOT_RUN**；`scripts/r5_agent_demo.py --live` 固�
 
 ## 9. 未纳入本包
 
-- 真实模型调用（U-01 未签）、真实平台/数据、PG、Web、Hosted CI、push、PR、merge：**NOT_RUN**。
+- 真实模型调用（U-01 窗口已签但未到、增量复核未完成）、真实平台/数据、PG、Web、Hosted CI、push、PR、merge：**NOT_RUN**。
+- G5 实际执行与逐调用证据：窗口内且复核通过后单独发起；未完成记 NOT_RUN、不续窗。
 - A4 ActionDraft/确认；A5 Web；A6–A8。
 - 跨源 SKU 联接、真实报告读取接线、`reports.read` 的离线替身。

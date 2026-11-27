@@ -10,13 +10,23 @@ import httpx
 import pytest
 from commerceops.adapters.model_explanation.tool_calls import (
     ToolCallModelAdapter,
-    U01Grant,
-    U01NotEffective,
     build_tool_messages,
 )
+from commerceops.adapters.model_explanation.tool_ledger import (
+    TOOLS_PROMPT_VERSION,
+    U01_BUDGET_USD,
+    U01_MAX_CALLS,
+    U01_STAGE_BUDGET_USD,
+    U01_WINDOW_END,
+    U01_WINDOW_START,
+    U01Grant,
+    U01NotEffective,
+)
 from commerceops.application.r5.agent.contracts import (
+    MODEL_TOOL_NAMES,
     ModelPortError,
     ToolRequest,
+    canonical_call,
     parse_agent_choice,
 )
 from pydantic import SecretStr
@@ -32,7 +42,7 @@ CALL = json.dumps(
         "based_on": [],
         "call": {
             "tool_call_id": "t1",
-            "name": "r5.read_profit",
+            "name": "get_profit_breakdown",
             "args": {
                 "shop_key": "shop-b",
                 "period_from": "2026-10-01",
@@ -58,7 +68,7 @@ def _adapter(
 ) -> ToolCallModelAdapter:
     values: dict[str, Any] = {
         "api_key": SecretStr("test"),
-        "catalog": support.default_tools().catalog(),
+        "catalog": support.default_tools().model_catalog(),
         "token_counter": Counter(),
         "admission": LedgerStub(),
         "pricing": PRICE,
@@ -77,7 +87,8 @@ def test_offline_probe_returns_strict_json_channel() -> None:
     assert raw == CALL
     choice = parse_agent_choice(raw)
     assert isinstance(choice, ToolRequest)
-    assert choice.call.name == "r5.read_profit"
+    assert choice.call.name == "get_profit_breakdown"
+    assert canonical_call(choice.call).name == "r5.read_profit"
     assert choice.based_on == ()
     assert bodies == [
         {
@@ -97,39 +108,45 @@ def test_offline_probe_returns_strict_json_channel() -> None:
     ]
     user = json.loads(bodies[0]["messages"][1]["content"])
     assert user["context"]["shop_key"] == "shop-a"
-    assert {tool["name"] for tool in user["tools"]} == set(support.default_tools().names())
+    assert tuple(tool["name"] for tool in user["tools"]) == MODEL_TOOL_NAMES
+    assert "reports.read" not in {tool["name"] for tool in user["tools"]}
+    assert "get_source_health" not in {tool["name"] for tool in user["tools"]}
     assert user["results"] == []
     # 目录里的工具效果只允许只读类。
     assert {tool["effect"] for tool in user["tools"]} == {"read"}
 
 
+def _grant() -> U01Grant:
+    return U01Grant(
+        window_id="u01-g5-test",
+        starts_at=U01_WINDOW_START,
+        ends_at=U01_WINDOW_END,
+        max_calls=U01_MAX_CALLS,
+        budget_usd=U01_BUDGET_USD,
+        stage_budget_usd=U01_STAGE_BUDGET_USD,
+        tools=MODEL_TOOL_NAMES,
+        prompt_version=TOOLS_PROMPT_VERSION,
+    )
+
+
 def test_live_construction_requires_effective_u01_window() -> None:
     with pytest.raises(U01NotEffective):
         _adapter(_handler(CALL, []), offline_transport=None)
-    expired = U01Grant(
-        window_id="u01-expired",
-        starts_at=datetime(2026, 1, 1, tzinfo=UTC),
-        ends_at=datetime(2026, 1, 2, tzinfo=UTC),
-    )
+    # 签单窗口之外的 grant（时间不符）在构造时即拒绝。
     with pytest.raises(U01NotEffective):
-        _adapter(_handler(CALL, []), offline_transport=None, grant=expired)
+        _adapter(_handler(CALL, []), offline_transport=None, grant=_grant())
 
 
 def test_live_grant_expiry_mid_run_is_refused_before_network() -> None:
-    moments = [datetime(2026, 11, 27, 10, 0, tzinfo=UTC)]
-    grant = U01Grant(
-        window_id="u01-test",
-        starts_at=datetime(2026, 11, 27, 9, 0, tzinfo=UTC),
-        ends_at=datetime(2026, 11, 27, 11, 0, tzinfo=UTC),
-    )
+    moments = [datetime(2026, 11, 28, 3, 0, tzinfo=UTC)]
     adapter = _adapter(
         _handler(CALL, []),
         offline_transport=None,
-        grant=grant,
+        grant=_grant(),
         clock=lambda: moments[0],
     )
     assert adapter.evidence_mode == "actual_provider"
-    moments[0] = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
+    moments[0] = datetime(2026, 11, 28, 5, 0, tzinfo=UTC)
     with pytest.raises(ModelPortError) as caught:
         asyncio.run(adapter.choose(support.context(), ()))
     assert caught.value.code == "U01_NOT_EFFECTIVE"

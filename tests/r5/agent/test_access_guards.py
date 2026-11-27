@@ -171,14 +171,34 @@ def test_profit_period_span_over_30_days_is_rejected() -> None:
     assert outcome.tool_calls == 0
 
 
-def test_unregistered_tool_is_denied() -> None:
-    # 名称在 M3 词表内但不在本注册表：tool_denied，不执行。
+def test_internal_only_tool_is_not_model_visible() -> None:
+    # reports.read 仅内部保留：模型输出该名 → 严格解析失败，不执行。
     raw = json.dumps(
         {
             "kind": "call_tool",
             "intent": "readonly_inquiry",
             "based_on": [],
             "call": {"tool_call_id": "x1", "name": "reports.read", "args": {"report_id": "r-1"}},
+        }
+    )
+    outcome = run_with(OffScriptChooser(raw), support.AllowIdentity())
+
+    assert outcome.status == "invalid_response"
+    assert outcome.tool_calls == 0
+
+
+def test_visible_tool_missing_from_registry_is_denied() -> None:
+    # 可见名合法但注册表未绑定该工具（仅利润）：tool_denied，不执行。
+    raw = json.dumps(
+        {
+            "kind": "call_tool",
+            "intent": "readonly_inquiry",
+            "based_on": [],
+            "call": {
+                "tool_call_id": "x1",
+                "name": "get_inventory_position",
+                "args": {"skus": list(support.COMMERCE_SKUS)},
+            },
         }
     )
     outcome = run_with(OffScriptChooser(raw), support.AllowIdentity())

@@ -40,6 +40,7 @@ from commerceops.application.r5.agent.contracts import (
     ToolCapacityExceeded,
     ToolRequest,
     ToolSummary,
+    canonical_call,
     parse_agent_choice,
     summarize,
 )
@@ -258,7 +259,8 @@ async def run_turn(
                 raise Stop("invalid_response")
             if models == limits.model_calls or tools + 1 > limits.tool_calls:
                 raise Stop("budget_exceeded")
-            call = choice.call
+            # 模型只使用 U-01 §2 的可见名；执行身份一律映射回内部注册名。
+            call = canonical_call(choice.call)
             binding = registry.get(call.name)
             if binding is None or binding.spec.effect not in ALLOWED_EFFECTS:
                 raise Stop("tool_denied")

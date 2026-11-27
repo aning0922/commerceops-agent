@@ -11,6 +11,8 @@ from commerceops.application.r5.agent.contracts import (
     ALLOWED_EFFECTS,
     FORBIDDEN_EFFECTS,
     FORBIDDEN_NAME_TOKENS,
+    MODEL_TOOL_MAP,
+    MODEL_TOOL_NAMES,
     AgentToolPort,
     Domain,
     Effect,
@@ -98,6 +100,26 @@ class ToolRegistry:
             )
             for _, binding in sorted(self._bindings.items())
         )
+
+    def model_catalog(self) -> tuple[ToolCatalogEntry, ...]:
+        """U-01 补充单 §2：模型可见集合固定 4 个（R4 名称），其余内部工具不暴露。"""
+
+        entries: list[ToolCatalogEntry] = []
+        for model_name in MODEL_TOOL_NAMES:
+            binding = self._bindings.get(MODEL_TOOL_MAP[model_name])
+            if binding is None:
+                continue
+            entries.append(
+                ToolCatalogEntry(
+                    name=model_name,
+                    domain=binding.spec.domain,
+                    effect=binding.spec.effect,
+                    description=binding.spec.description,
+                    permission=binding.spec.permission,
+                    input_schema=binding.spec.input_model.model_json_schema(),
+                )
+            )
+        return tuple(entries)
 
 
 _PROVENANCE: frozenset[str] = frozenset(

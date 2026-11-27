@@ -14,10 +14,13 @@ from commerceops.application.commerce.readonly_inquiry_contracts import (
     Claim,
     Context,
     Final,
+    InventoryArgs,
     InventoryCall,
     Key,
+    OrdersArgs,
     OrdersCall,
     ProductMatch,
+    ProductsArgs,
     ProductsCall,
     ProvenanceEntry,
     ReadResult,
@@ -89,6 +92,25 @@ PROFIT_TOOL = "r5.read_profit"
 INQUIRY_NAMES: frozenset[str] = frozenset(
     {"commerce.read_products", "commerce.read_orders", "commerce.read_inventory", "reports.read"}
 )
+# U-01 补充单 §2：G5 模型可见集合固定 4 个；reports.read/get_source_health 不暴露。
+ModelToolName = Literal[
+    "get_product_identity",
+    "get_orders_summary",
+    "get_inventory_position",
+    "get_profit_breakdown",
+]
+MODEL_TOOL_NAMES: tuple[ModelToolName, ...] = (
+    "get_product_identity",
+    "get_orders_summary",
+    "get_inventory_position",
+    "get_profit_breakdown",
+)
+MODEL_TOOL_MAP: dict[str, AgentToolName] = {
+    "get_product_identity": "commerce.read_products",
+    "get_orders_summary": "commerce.read_orders",
+    "get_inventory_position": "commerce.read_inventory",
+    "get_profit_breakdown": "r5.read_profit",
+}
 
 
 class ModelPortError(RuntimeError):
@@ -134,11 +156,61 @@ AgentCall = Annotated[
 ]
 
 
+class ModelProductsCall(Strict):
+    tool_call_id: Key
+    name: Literal["get_product_identity"]
+    args: ProductsArgs
+
+
+class ModelOrdersCall(Strict):
+    tool_call_id: Key
+    name: Literal["get_orders_summary"]
+    args: OrdersArgs
+
+
+class ModelInventoryCall(Strict):
+    tool_call_id: Key
+    name: Literal["get_inventory_position"]
+    args: InventoryArgs
+
+
+class ModelProfitCall(Strict):
+    tool_call_id: Key
+    name: Literal["get_profit_breakdown"]
+    args: ProfitArgs
+
+
+ModelCall = Annotated[
+    ModelProductsCall | ModelOrdersCall | ModelInventoryCall | ModelProfitCall,
+    Field(discriminator="name"),
+]
+
+
+def canonical_call(call: ModelCall | object) -> AgentCall:
+    """模型可见名 → 内部注册名；参数对象原样复用，未知名一律拒绝。"""
+
+    if isinstance(call, ModelProductsCall):
+        return ProductsCall(
+            tool_call_id=call.tool_call_id, name="commerce.read_products", args=call.args
+        )
+    if isinstance(call, ModelOrdersCall):
+        return OrdersCall(
+            tool_call_id=call.tool_call_id, name="commerce.read_orders", args=call.args
+        )
+    if isinstance(call, ModelInventoryCall):
+        return InventoryCall(
+            tool_call_id=call.tool_call_id, name="commerce.read_inventory", args=call.args
+        )
+    if isinstance(call, ModelProfitCall):
+        return ProfitCall(tool_call_id=call.tool_call_id, name="r5.read_profit", args=call.args)
+    raise ValueError("UNKNOWN_MODEL_TOOL")
+
+
 class ToolRequest(Strict):
     kind: Literal["call_tool"]
     intent: Literal["readonly_inquiry"]
     based_on: tuple[Key, ...] = Field(default=(), max_length=4)
-    call: AgentCall
+    call: ModelCall
 
 
 AGENT_CHOICE: TypeAdapter[ToolRequest | Final] = TypeAdapter(

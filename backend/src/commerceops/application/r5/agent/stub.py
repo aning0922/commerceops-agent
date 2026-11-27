@@ -66,7 +66,7 @@ class OfflineStubChooser:
         if not results:
             return _call(
                 "p1",
-                "r5.read_profit",
+                "get_profit_breakdown",
                 {
                     "shop_key": context.shop_key,
                     "period_from": context.period_from.isoformat(),
@@ -95,7 +95,7 @@ class OfflineStubChooser:
         if not results:
             return _call(
                 "m1",
-                "r5.read_profit",
+                "get_profit_breakdown",
                 {
                     "shop_key": context.shop_key,
                     "period_from": context.period_from.isoformat(),
@@ -112,7 +112,7 @@ class OfflineStubChooser:
                 )
             return _call(
                 "m2",
-                "commerce.read_inventory",
+                "get_inventory_position",
                 {"skus": list(context.initial_skus)},
                 (first.tool_call_id,),
             )
@@ -145,7 +145,7 @@ class OfflineStubChooser:
                 )
             return _call(
                 "c1",
-                "commerce.read_inventory",
+                "get_inventory_position",
                 {"skus": list(context.initial_skus)},
                 (),
             )
@@ -154,7 +154,7 @@ class OfflineStubChooser:
             observed = first.as_of
             return _call(
                 "c2",
-                "commerce.read_orders",
+                "get_orders_summary",
                 {
                     "skus": list(first.sku_keys),
                     "windows": [
@@ -191,7 +191,7 @@ class OfflineStubChooser:
         based = (results[-1].tool_call_id,) if results else ()
         return _call(
             f"n{len(results) + 1}",
-            "commerce.read_inventory",
+            "get_inventory_position",
             {"skus": list(context.initial_skus) or ["sku-unknown"]},
             based,
         )
@@ -200,7 +200,7 @@ class OfflineStubChooser:
         based = (results[-1].tool_call_id,) if results else ()
         return _call(
             f"q{len(results) + 1}",
-            "r5.read_profit",
+            "get_profit_breakdown",
             {
                 "shop_key": context.shop_key,
                 "period_from": context.period_from.isoformat(),

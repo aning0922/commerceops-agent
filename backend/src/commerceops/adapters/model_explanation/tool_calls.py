@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import replace
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Literal
@@ -21,6 +21,12 @@ from commerceops.adapters.model_explanation.deepseek import (
     remaining,
     safe_label,
 )
+from commerceops.adapters.model_explanation.tool_ledger import (
+    TOOLS_PROMPT_VERSION,
+    G5Ledger,
+    U01Grant,
+    U01NotEffective,
+)
 from commerceops.application.model_explanation.contracts import (
     MAX_INPUT,
     MAX_OUTPUT,
@@ -34,13 +40,13 @@ from commerceops.application.model_explanation.contracts import (
     TokenCounter,
 )
 from commerceops.application.r5.agent.contracts import (
+    MODEL_TOOL_NAMES,
     AgentContext,
     ModelPortError,
     ToolSummary,
 )
 from commerceops.application.r5.agent.registry import ToolCatalogEntry
 
-TOOLS_PROMPT_VERSION = "r5-agent-tools-v1"
 MAX_PROMPT_BYTES = 48_000
 SYSTEM_PROMPT = (
     "你是只读电商分析代理，只能调用给定工具。"
@@ -53,29 +59,6 @@ SYSTEM_PROMPT = (
     "金额与数量只能引用 evidence_id，不得自行给出权威数值；"
     "based_on 只能引用本次已返回结果的 tool_call_id。"
 )
-
-
-@dataclass(frozen=True)
-class U01Grant:
-    """U-01 已签窗口的显式凭据；只有窗口内才允许构造 live 端口。"""
-
-    window_id: str
-    starts_at: datetime
-    ends_at: datetime
-
-    def active(self, now: datetime) -> bool:
-        if (
-            self.starts_at.utcoffset() is None
-            or self.ends_at.utcoffset() is None
-            or now.utcoffset() is None
-        ):
-            return False
-        return self.starts_at <= now < self.ends_at
-
-
-class U01NotEffective(RuntimeError):
-    def __init__(self) -> None:
-        super().__init__("U01_NOT_EFFECTIVE")
 
 
 class _ReplyFailure(Exception):
@@ -145,22 +128,31 @@ class ToolCallModelAdapter:
         admission: Admission | None = None,
         pricing: Pricing | None = None,
         offline_transport: httpx.MockTransport | None = None,
+        ledger: G5Ledger | None = None,
         clock: Callable[[], datetime] = _utcnow,
     ) -> None:
         if offline_transport is not None and type(offline_transport) is not httpx.MockTransport:
             raise ValueError("UNSAFE_TRANSPORT")
         if not isinstance(api_key, SecretStr) or not api_key.get_secret_value():
             raise ValueError("INVALID_PROVIDER_CONFIG")
-        if not catalog:
-            raise ValueError("EMPTY_TOOL_CATALOG")
+        if tuple(entry.name for entry in catalog) != MODEL_TOOL_NAMES:
+            raise ValueError("MODEL_TOOL_SET_MISMATCH")
+        if isinstance(grant, U01Grant):
+            grant.validate()
+        if ledger is not None:
+            if admission is not None and id(admission) != id(ledger):
+                raise ValueError("LEDGER_MISMATCH")
+            admission = ledger
         self._credential = api_key
         self._catalog = catalog
         self._grant = grant
         self._counter = token_counter
         self._admission = admission
+        self._ledger = ledger
         self._pricing = pricing
         self._offline = offline_transport
         self._clock = clock
+        self._replies: list[ModelReply] = []
         self.evidence_mode: Literal["offline_stub", "actual_provider"] = (
             "offline_stub" if offline_transport is not None else "actual_provider"
         )
@@ -168,6 +160,10 @@ class ToolCallModelAdapter:
             not isinstance(grant, U01Grant) or not grant.active(clock())
         ):
             raise U01NotEffective
+
+    @property
+    def replies(self) -> tuple[ModelReply, ...]:
+        return tuple(self._replies)
 
     def _facts_hash(self, context: AgentContext, results: tuple[ToolSummary, ...]) -> str:
         payload = json.dumps(
@@ -297,6 +293,11 @@ class ToolCallModelAdapter:
                             collected.extend(chunk)
                         remaining(deadline)
                         reply = parse_response(bytes(collected), reply, self._pricing)
+                        reply = replace(reply, latency_ms=max(0, int((monotonic() - start) * 1000)))
+                        if self._ledger is not None:
+                            # 无论成功/失败，只要收到响应即回填台账；未知 usage/cost 记 null。
+                            self._ledger.settle(request_id, reply.usage, reply.cost_estimate)
+                        self._replies.append(reply)
                         if reply.error_code is not None:
                             raise _ReplyFailure(reply.error_code)
                         if reply.usage and reply.usage.input_tokens > count.input_tokens:
