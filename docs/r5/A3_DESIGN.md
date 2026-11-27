@@ -1,0 +1,154 @@
+# R5 A3 Agent 主链设计与合同记录
+
+**基线**：`origin/main = bf77e9a20a103791df96d5c8f65dffa4019cfd79`，2026-11-27T08:04:44Z 重查确认未前进。
+**起点**：`aecbf54`（A1/A2 分支尖端，含 `c63f277` 源码）。
+**分支**：`codex/r5-a3-agent-20261127`（worktree `commerceops-agent-r5-a3`）。
+**授权**：施工授权 A3 签署版（2026-11-27），绑定原件 SHA256 `aca77dd3…34d128`，已核对相符。
+**范围**：只做 A3 Agent 主链；A4 及以后不在本包。真实模型调用受 U-01 管，本包 **NOT_RUN**。
+
+---
+
+## 1. 白名单与越界说明
+
+修改只落在授权单第 3 节白名单：
+
+| 路径 | 本包用途 |
+|---|---|
+| `backend/src/commerceops/application/r5/agent/**` | 新增：合同、注册表、编排、离线 stub |
+| `backend/src/commerceops/application/r5/tools.py` | 新增：M3 只读端口适配与利润工具 |
+| `backend/src/commerceops/application/commerce/readonly_inquiry_contracts.py` | 仅加法：`ProvenanceKind`/`ProvenanceEntry`/`TurnBudget` 三个新类型 |
+| `backend/src/commerceops/application/commerce/readonly_inquiry_service_contracts.py` | 仅加法字段：`ResultPayload` 四字段 |
+| `backend/src/commerceops/adapters/model_explanation/**` | 新增 `tool_calls.py` 端口与包导出；`deepseek.py` 未改 |
+| `scripts/r5_agent_demo.py` | 新增离线/live 拒绝入口 |
+| `tests/r5/agent/**`、`tests/fixtures/r5/agent/**` | 新增测试与夹具 |
+| `docs/r5/A3_*` | 本文与证据 |
+
+未修改：`frontend/**`、`workflows/**`、`entrypoints/**`、`application/replenishment/**`、
+审批/回执表、`0001–0026` 迁移、`.github/workflows/**`、锁文件、`.gitleaks.toml`、
+`AGENTS.md`、`docs/STATUS.md`、CI/Compose；`deepseek.py` 与 M3 既有测试文件零改动。
+
+## 2. 工具注册表（C-05，A3-G2）
+
+每个工具在注册时声明：`name`、`domain`、`effect`、`description`、`input_model`（Pydantic 参数模型）、
+`output_name`、`provenance`（允许来源词表）、`permission`、`max_calls_per_turn`、`max_rows_per_call`。
+
+- `effect` 只允许 `read` / `simulate` / `draft`；`write`、`confirm`、`decision`、`resolve`、
+  `approve`、`execute`、`delete` 在注册时以固定码 `FORBIDDEN_TOOL_EFFECT` 拒绝；
+  工具名含同类动词同样拒绝（`FORBIDDEN_TOOL_NAME`）。
+- 注册表默认集合（5）：`commerce.read_products`、`commerce.read_orders`、
+  `commerce.read_inventory`、`reports.read`、`r5.read_profit`；全部为 `read`。
+- `catalog()` 是模型可见投影：名称/域/effect/描述/权限/输入 schema；不含执行器与内部端口。
+- 重复名、未知域、空 provenance、非法预算同样拒绝；被拒工具对模型永不可见。
+
+## 3. 工具信封与利润工具
+
+- 复用 M3 `ToolCall` 判别联合的四个只读调用类型；A3 新增第 5 个成员 `ProfitCall`
+  （`name="r5.read_profit"`）。M3 的 `ToolCall`/`CHOICE` 未改，A3 使用自己的
+  `AGENT_CHOICE`（`ToolRequest | Final`，`kind` 判别）。
+- `ToolRequest`：`tool_call_id`、`called name`、`based_on`（只能引用此前已返回结果的
+  `tool_call_id`，越界即 `invalid_response`）、`args`。
+- `r5.read_profit` 参数：`shop_key`、`period_from`、`period_to`、可选 `skus`（≤20）；
+  实现直接调用 A2 的 `compute.contribution`（`simulation=False`）。输出 `ProfitResult`：
+  `tool_call_id`、店铺/来源绑定、`snapshot_id`、`as_of`、`complete`、`quality_flags`、
+  `scanned_rows`、`sku_keys`、`sku_labels`、`facts`（净销售/成本/费用/头程/贡献/已知小计/完整性）、
+  `provenance`（按 C-01 词表计数）、完整 `ProfitContribution`。PARTIAL 时贡献类事实值为
+  `None` 并标 `VALUE_UNKNOWN`，结果仍 `complete=True`（读取成功、事实诚实为未知），
+  结果级标 `PARTIAL_CONTRIBUTION`；未知绝不写零。
+- C-05 语义：模型端口只收到 `ToolSummary`（结果引用 + 摘要 + 事实 id/值），
+  不含 provenance 内部结构；最终数值以 `AgentResult` 中的后端结果为权威。
+
+## 4. 单轮多步编排（A3-G1、A3-G4）
+
+`run_turn(context, chooser, identity, registry, limits, run_id)`：
+
+1. 每轮模型决策前复核身份（登录级），并对此前每个已执行调用再复核；
+2. 解析严格 JSON 决策（≤64 KiB、拒绝重复键）；`Final` 的 `evidence_refs` 必须全部来自
+   已知事实 id，`claims` 引用集合必须与之相等，compare 规则沿用 M3；
+3. `ToolRequest` 逐项校验：工具在注册表、effect 允许、逐工具调用上限、`based_on` ⊆ 已知调用；
+   执行前、执行后各复核一次调用级权限（撤权结果不进下一轮）；
+4. 结果身份校验（店铺/来源绑定/`tool_call_id`；利润另校验 `shop_key` 与利润来源摘要）、
+   SKU 上界 100、窗口跨度 ≤30 天、事实 id 全局不重复；
+5. 预算上限不得宽于合同：`model_calls ≤ 3`、`tool_calls ≤ 4`、`scanned_rows ≤ 10 000`、
+   `deadline ≤ 60s`（`TurnLimits` 构造即拒超限）；超限一律 `budget_exceeded`，
+   失败响应不携带 `results`/`evidence_refs`/`claims`，但保留已成功调用的轨迹。
+6. 轨迹 `AgentTrace`：`tool_call_id`、工具名、域、`args_hash`（参数规范 JSON 的 SHA-256）、
+   `based_on`、`result_ref`（结果快照摘要）——第二次调用为何发生可核对。
+
+G1 场景（离线 stub）：`commerce.read_inventory` →（`based_on=["c1"]`）`commerce.read_orders`。
+订单调用的 SKU 集合与 7 天窗口终点均取自库存结果（`sku_keys` 与 `as_of`），
+域集合 `{inventory, orders}` 命中“利润/订单/库存”中的两域；测试逐项断言。
+
+## 5. `ResultPayload` 加法扩展（C-06，A3-G3）
+
+`ResultPayload` 新增 `run_id`、`turn_id`（A-min 固定 1）、`provenance_summary`、`budget`
+（`model_calls_limit`/`tool_calls_limit`/`elapsed_ms`）。为同时满足“M3 既有测试不改仍通过”：
+
+- 四字段均为缺省值（`None`/`1`/`()`/`None`）；
+- 用 `Annotated[..., SkipJsonSchema()]` + `exclude=True`：**不进 JSON schema、不参与序列化**，
+  因此 M3 冻结 schema 等式测试（`test_p6_inquiry_sql_probe`）与 M3 canonical 回执逐字节不变。
+  验证：本包改动后 `tests/test_p6_inquiry_service.py`、`test_p6_inquiry_sql_probe.py`
+  原样通过（32 passed）。
+- A3 的 `AgentResult(ResultPayload)` 子类把四字段改为必须并启用序列化，同时把
+  `traces` 收窄为 `AgentTrace`（新增 `r5.read_profit` 名称、域、`based_on`、`result_ref`）、
+  增加 `profit_results`，并显式声明 `workflow_version="r5-agent-v1"`、
+  `evidence_mode ∈ {offline_stub, actual_provider}`；状态词表与 M3 完全一致（测试断言相等），
+  不新增 `success`/`done` 同义词。失败态不得携带结果/证据/陈述；`complete` 时
+  `results ∪ profit_results` 必须与轨迹一一对应。
+- `AgentResult.outcome()` 显式抛错：A3 结果不得静默降级为 M3 询单 `Outcome`。
+
+## 6. 模型端口
+
+### 6.1 离线 stub（`agent/stub.py`）
+
+确定性脚本化“模型”，无网络、无随机、无时钟：模式 `profit`、`cross_domain`、
+`never_final`、`never_final_profit`。输出与真实端口同一严格 JSON 通道，因此 stub 也走
+loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要（SKU/`as_of`）。
+
+### 6.2 真实工具调用适配器（`adapters/model_explanation/tool_calls.py`）
+
+- **U-01 闸门**：live 构造必须提供 `U01Grant`（窗口 id + 起止，均带时区）且当前时刻在窗口内，
+  否则 `U01NotEffective`；每次 `choose` 前再次检查窗口（窗口过期 → `U01_NOT_EFFECTIVE`）。
+  离线探针仅允许显式 `httpx.MockTransport`，标注 `offline_stub`，从不构造真实传输。
+- 不读取任何环境变量或密钥文件；凭据只由调用方以 `SecretStr` 注入；`deepseek.py` 未改，
+  复用其 `parse_response`/`remaining`/`safe_label` 与 `MAX_INPUT`/`MAX_OUTPUT` 校验；
+  provider 原生 `tool_calls` 字段被既有解析器拒绝，模型必须输出 JSON 信封。
+- 发送前经 `Admission.reserve`（同 M3 预算纪律）；请求体与既有解释器同形
+  （固定模型、`thinking disabled`、`stream=false`、`json_object`、`max_tokens=800`）。
+- prompt 版本 `r5-agent-tools-v1` 仅在本适配器与预算台账中使用；目录与结果摘要序列化限长 48 KB。
+
+### 6.3 当前证据状态
+
+U-01 窗口未签 → **A3-G5 NOT_RUN**；`scripts/r5_agent_demo.py --live` 固定返回
+`NOT_RUN/U01_NOT_EFFECTIVE`（退出码 2），不读取 key、不触网。
+
+## 7. 域与身份边界（如实记录）
+
+- 域词表：`profit`、`orders`、`inventory`、`catalog`、`reports`；跨域 Gate 只统计
+  “利润/订单/库存”三域中的交集。
+- R5 商品身份（`sku_key = shop/sku`）与 commerce-v1 的 `sku/<shop>/<id>/p` 是两套命名空间；
+  A-min **不做**跨源 SKU 联接。A3 自建一份手写合成 commerce 夹具（`tests/fixtures/r5/agent/commerce-v1`，
+  两商品/两库存/两订单，CNY，`Asia/Taipei`）供 M3 只读工具使用；
+  利润场景使用 A1/A2 提交金标（`tests/fixtures/r5/**`，`shop-a` TWD / `shop-b` CNY）。
+  两场景均为合成数据，演示与测试分别绑定来源摘要。
+- `reports.read` 已注册但依赖服务端既有报告读取端口；离线演示未接线，调用会得到
+  `invalid_response`（fail-closed），不影响其余工具。
+
+## 8. Gate 对应
+
+| Gate | 落点 |
+|---|---|
+| A3-G1 | `tests/r5/agent/test_loop_offline.py`：两次工具、跨两域、第二次依据第一次结果（SKU/窗口）、轨迹可追溯 |
+| A3-G2 | `tests/r5/agent/test_registry.py`：集合仅 read/simulate/draft；写/确认/审批注册被拒；名称扫描 |
+| A3-G3 | `tests/r5/agent/test_payload_compat.py` + M3 原测试：加法字段缺省且 schema/序列化不变 |
+| A3-G4 | `tests/r5/agent/test_budget.py`：模型轮次/工具次数/逐工具上限/注入上限 → `budget_exceeded`，不静默截断 |
+| A3-G5 | **NOT_RUN**（U-01 未生效）；端口闸门与拒绝路径有离线测试 |
+| A3-G6 | `pytest tests/r5 -m offline`、`pytest -m offline`、`ruff`、`mypy`、`scripts.check_docs` |
+| 安全边界 | `tests/r5/agent/test_access_guards.py`：逐次权限复核、撤权、未知 `based_on`、未注册工具 |
+| 模型端口 | `tests/r5/agent/test_tool_calls_adapter.py`：离线解析、U-01 构造/过期拒绝、预算拒绝、原生 tool_calls 拒绝 |
+| 演示 | `tests/r5/agent/test_demo.py`：离线确定性输出；live 显式 NOT_RUN |
+
+## 9. 未纳入本包
+
+- 真实模型调用（U-01 未签）、真实平台/数据、PG、Web、Hosted CI、push、PR、merge：**NOT_RUN**。
+- A4 ActionDraft/确认；A5 Web；A6–A8。
+- 跨源 SKU 联接、真实报告读取接线、`reports.read` 的离线替身。
