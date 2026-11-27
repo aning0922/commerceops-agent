@@ -186,4 +186,3 @@ A3-G5 仍 **NOT_RUN**（U-01 未签）；无效 `U01Grant` 路径有测试。
 
 A3-G5 NOT_RUN；跨源 SKU 联接；`reports.read` 离线替身；tzdata/依赖公告环境项；
 `r5-a3-review` 对 `ee24af3..36821b4` 的增量复核待执行。
-
