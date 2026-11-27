@@ -72,7 +72,7 @@ def test_empty_skus_keeps_full_shop_freight_and_partial_totals() -> None:
         ("derived", 13),
         ("imported_synthetic", 4),
     ]
-    summary = summarize(profit, "r5.read_profit", "profit")
+    summary = summarize(profit, "get_profit_breakdown", "profit")
     assert summary.status == "partial"
     assert summary.quality_flags == ("PARTIAL_CONTRIBUTION",)
 
@@ -89,7 +89,7 @@ def test_complete_shop_with_freight_is_complete_and_ok() -> None:
     assert values["known_subtotal"] == "-130"
     assert values["completeness"] == "COMPLETE"
     assert profit.contribution is not None and profit.contribution.completeness == "COMPLETE"
-    assert summarize(profit, "r5.read_profit", "profit").status == "ok"
+    assert summarize(profit, "get_profit_breakdown", "profit").status == "ok"
 
 
 def test_skus_filter_still_restricts_lines_and_freight() -> None:

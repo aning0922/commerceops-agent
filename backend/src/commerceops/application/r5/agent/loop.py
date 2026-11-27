@@ -359,7 +359,8 @@ async def run_turn(
                 )
             )
             results.append(result)
-            summaries.append(summarize(result, call.name, binding.spec.domain))
+            # 进入模型 prompt 的摘要只使用模型可见名；内部名仅保留在 trace/后端。
+            summaries.append(summarize(result, choice.call.name, binding.spec.domain))
             executed.append(call)
         raise Stop("budget_exceeded")
     except Stop as exc:

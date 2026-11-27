@@ -132,6 +132,9 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
   每次 `choose` 的 `ModelReply`（request_id/usage/latency/cost/stop/error）保留在
   `adapter.replies`，供 G5 逐调用证据。
 - 适配器只接受 U-01 §2 的 4 个模型可见工具目录；其他目录（含内部 `reports.read`）构造即拒。
+- **live 必须使用 G5 台账（审查 P1-02）**：`offline_transport is None` 时，构造要求
+  `ledger` 为 `G5Ledger` 且 `admission is ledger`，否则以固定码 `LEDGER_REQUIRED` 拒绝；
+  不允许用普通 Ledger/Stub 旁路预算。离线 MockTransport 路径仍可选 ledger。
 
 ### 6.3 U-01 模型工具集、台账与预检（P2-R4/R5/R6）
 
@@ -147,6 +150,11 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
 
 `reports.read` 保留为内部只读工具；`get_source_health` 未实现——两者**不暴露给模型**，
 模型若输出这些名称会因严格判别解析失败（`invalid_response`），不会执行。
+
+**模型可见结果摘要（审查 P1-01）**：进入下一轮 prompt 的 `ToolSummary.name` 一律使用
+上述 4 个可见名（loop 取模型请求的可见名，而不是 canonical 内部名）；内部注册名只保留在
+`AgentTrace`/后端轨迹中。`build_tool_messages` 的 `results[*].name` 因此恒为可见名，
+内部名不出现在模型输入里（测试逐名断言）。
 
 **授权绑定（`tool_ledger.U01Grant`）**：窗口 2026-11-28T02:00–04:00Z、总调用 ≤60、
 总成本 ≤USD 0.30、单 stage ≤USD 0.10、工具清单与 prompt version 全部与签署单一致；
@@ -203,8 +211,8 @@ U-01 窗口已签（2026-11-28T02:00–04:00Z）但**尚未到达**，且增量�
 | A3-G3 | `tests/r5/agent/test_payload_compat.py` + M3 原测试：加法字段缺省且 schema/序列化不变 |
 | A3-G4 | `tests/r5/agent/test_budget.py`：模型轮次/工具次数/逐工具上限/注入上限/行容量 → `budget_exceeded`，不静默截断 |
 | A3-G5 | **NOT_RUN**（窗口已签未到 + 增量复核未完成）；端口闸门、预算台账、A3 预检与 live 拒绝路径有离线测试 |
-| R4 工具集/版本 | `tests/r5/agent/test_model_tools.py`：4 个可见名映射、目录仅 4 项、内部/未列名拒绝、stub 仅说可见名、prompt 版本 |
-| R5 台账 | `tests/r5/agent/test_g5_ledger.py`：grant 字段核验、严格加载、0600 原子文件、60 次/单 stage/总额上限、未知 usage/cost 记 null 并停、无秘密 |
+| R4 工具集/版本 | `tests/r5/agent/test_model_tools.py`：4 个可见名映射、目录仅 4 项、内部/未列名拒绝、stub 仅说可见名、prompt 版本、第二轮 prompt 的 `results[*].name` 全为可见名且无内部名 |
+| R5 台账 | `tests/r5/agent/test_g5_ledger.py`：grant 字段核验、严格加载、0600 原子文件、60 次/单 stage/总额上限、未知 usage/cost 记 null 并停、无秘密；`test_tool_calls_adapter.py` 另证 live 缺台账/stub 台账即 `LEDGER_REQUIRED` |
 | R6 预检 | `tests/r5/agent/test_g5_preflight.py`：窗口状态、key 0600/非符号链接/属主/大小、ledger 未触限、脚本 `--preflight` READY、`--live` 无 grant/窗口外/窗口内失败均不读 key 不发请求 |
 | 利润口径 | `tests/r5/agent/test_profit_tool.py`：空 SKU 全店 600/3500、COMPLETE+头程 −130、SKU 过滤、跨店/时区/30 天/`date.max` 边界 |
 | A3-G6 | `pytest tests/r5 -m offline`、`pytest -m offline`、`ruff`、`mypy`、`scripts.check_docs` |

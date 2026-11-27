@@ -293,10 +293,10 @@ class SummaryFact(Strict):
 
 
 class ToolSummary(Strict):
-    """模型可见投影（C-05）：只含结果引用与摘要，不含 provenance 内部结构。"""
+    """模型可见投影（C-05）：名称必须使用 U-01 §2 可见名，不含内部注册名。"""
 
     tool_call_id: Key
-    name: AgentToolName
+    name: ModelToolName
     domain: Domain
     status: Literal["ok", "partial"]
     snapshot_id: Key
@@ -309,7 +309,7 @@ class ToolSummary(Strict):
 
 
 def summarize(
-    result: ReadResult | ProfitResult, name: AgentToolName, domain: Domain
+    result: ReadResult | ProfitResult, name: ModelToolName, domain: Domain
 ) -> ToolSummary:
     flags = tuple(result.quality_flags)
     # status 描述结果是否带业务质量标记：PARTIAL 贡献等已知质量标记 → "partial"；

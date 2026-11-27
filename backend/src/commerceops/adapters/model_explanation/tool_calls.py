@@ -141,7 +141,10 @@ class ToolCallModelAdapter:
             grant.validate()
         if ledger is not None:
             if admission is not None and id(admission) != id(ledger):
-                raise ValueError("LEDGER_MISMATCH")
+                # live 一律以固定码 LEDGER_REQUIRED fail-closed。
+                raise ValueError(
+                    "LEDGER_REQUIRED" if offline_transport is None else "LEDGER_MISMATCH"
+                )
             admission = ledger
         self._credential = api_key
         self._catalog = catalog
@@ -156,10 +159,12 @@ class ToolCallModelAdapter:
         self.evidence_mode: Literal["offline_stub", "actual_provider"] = (
             "offline_stub" if offline_transport is not None else "actual_provider"
         )
-        if offline_transport is None and (
-            not isinstance(grant, U01Grant) or not grant.active(clock())
-        ):
-            raise U01NotEffective
+        if offline_transport is None:
+            if not isinstance(grant, U01Grant) or not grant.active(clock()):
+                raise U01NotEffective
+            # live 必须使用 G5 台账本身作为 admission；不允许普通 Ledger 旁路预算。
+            if not isinstance(ledger, G5Ledger) or admission is not ledger:
+                raise ValueError("LEDGER_REQUIRED")
 
     @property
     def replies(self) -> tuple[ModelReply, ...]:

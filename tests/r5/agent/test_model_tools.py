@@ -2,16 +2,20 @@
 
 import asyncio
 import json
+from typing import Literal
 
 import pytest
+from commerceops.adapters.model_explanation.tool_calls import build_tool_messages
 from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
 from commerceops.application.r5.agent.contracts import (
     MODEL_TOOL_MAP,
     MODEL_TOOL_NAMES,
+    AgentContext,
     ProfitArgs,
     ProfitCall,
     ProfitResult,
     ToolRequest,
+    ToolSummary,
     canonical_call,
     parse_agent_choice,
     summarize,
@@ -95,11 +99,8 @@ def test_offline_stub_speaks_only_model_visible_names() -> None:
         )
     )
     assert isinstance(profit, ProfitResult)
-    second = parse_agent_choice(
-        asyncio.run(
-            chooser.choose(support.context(), (summarize(profit, "r5.read_profit", "profit"),))
-        )
-    )
+    summary = summarize(profit, "get_profit_breakdown", "profit")
+    second = parse_agent_choice(asyncio.run(chooser.choose(support.context(), (summary,))))
     assert isinstance(second, ToolRequest)
     assert second.call.name == "get_inventory_position"
     assert canonical_call(second.call).name == "commerce.read_inventory"
@@ -115,3 +116,48 @@ def _profit_call() -> ProfitCall:
             period_to=support.PERIOD_TO,
         ),
     )
+
+
+class _RecordingChooser:
+    evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"
+
+    def __init__(self) -> None:
+        self.inner = OfflineStubChooser("mixed")
+        self.seen: list[tuple[ToolSummary, ...]] = []
+
+    async def choose(self, context: AgentContext, results: tuple[ToolSummary, ...]) -> str:
+        self.seen.append(tuple(results))
+        return await self.inner.choose(context, results)
+
+
+INTERNAL_NAMES = (
+    "commerce.read_products",
+    "commerce.read_orders",
+    "commerce.read_inventory",
+    "reports.read",
+    "r5.read_profit",
+)
+
+
+def test_model_prompt_receives_only_visible_tool_names() -> None:
+    """P1-01：进入模型 prompt 的 results[*].name 必须是 4 个可见名。"""
+
+    recorder = _RecordingChooser()
+    outcome = support.run(recorder)
+
+    assert outcome.status == "complete"
+    assert len(recorder.seen) == 3  # 两次调用 + 最终
+    summaries = recorder.seen[1]
+    assert summaries and all(summary.name in MODEL_TOOL_NAMES for summary in summaries)
+    flat = {summary.name for turn in recorder.seen for summary in turn}
+    assert flat <= set(MODEL_TOOL_NAMES)
+    assert flat.isdisjoint(INTERNAL_NAMES)
+
+    messages = build_tool_messages(
+        support.context(), summaries, support.default_tools().model_catalog()
+    )
+    payload = messages[1].content
+    data = json.loads(payload)
+    assert {row["name"] for row in data["results"]} <= set(MODEL_TOOL_NAMES)
+    for name in INTERNAL_NAMES:
+        assert name not in payload

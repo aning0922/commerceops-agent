@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -31,7 +32,7 @@ from commerceops.application.r5.agent.contracts import (
 )
 from pydantic import SecretStr
 
-from tests.r5.agent import support
+from tests.r5.agent import g5_support, support
 from tests.test_model_explanation import PRICE, Counter, LedgerStub, envelope
 
 pytestmark = pytest.mark.offline
@@ -137,12 +138,15 @@ def test_live_construction_requires_effective_u01_window() -> None:
         _adapter(_handler(CALL, []), offline_transport=None, grant=_grant())
 
 
-def test_live_grant_expiry_mid_run_is_refused_before_network() -> None:
+def test_live_grant_expiry_mid_run_is_refused_before_network(tmp_path: Path) -> None:
     moments = [datetime(2026, 11, 28, 3, 0, tzinfo=UTC)]
+    ledger = g5_support.ledger(tmp_path / "ledger.json")
     adapter = _adapter(
         _handler(CALL, []),
         offline_transport=None,
         grant=_grant(),
+        admission=ledger,
+        ledger=ledger,
         clock=lambda: moments[0],
     )
     assert adapter.evidence_mode == "actual_provider"
@@ -157,6 +161,38 @@ def test_budget_denied_maps_to_model_budget_denied() -> None:
     with pytest.raises(ModelPortError) as caught:
         asyncio.run(adapter.choose(support.context(), ()))
     assert caught.value.code == "MODEL_BUDGET_DENIED"
+
+
+def test_live_requires_g5_ledger_as_admission(tmp_path: Path) -> None:
+    inside = lambda: datetime(2026, 11, 28, 3, 0, tzinfo=UTC)  # noqa: E731
+    with pytest.raises(ValueError, match="LEDGER_REQUIRED"):
+        _adapter(
+            _handler(CALL, []),
+            offline_transport=None,
+            grant=_grant(),
+            admission=LedgerStub(),
+            ledger=None,
+            clock=inside,
+        )
+    ledger = g5_support.ledger(tmp_path / "ledger.json")
+    with pytest.raises(ValueError, match="LEDGER_REQUIRED"):
+        _adapter(
+            _handler(CALL, []),
+            offline_transport=None,
+            grant=_grant(),
+            admission=LedgerStub(),
+            ledger=ledger,
+            clock=inside,
+        )
+    adapter = _adapter(
+        _handler(CALL, []),
+        offline_transport=None,
+        grant=_grant(),
+        admission=ledger,
+        ledger=ledger,
+        clock=inside,
+    )
+    assert adapter.evidence_mode == "actual_provider"
 
 
 def test_provider_native_tool_calls_are_refused() -> None:
