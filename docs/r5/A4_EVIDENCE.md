@@ -93,8 +93,8 @@ pytest_exit=1
 
 ## 5. 失败 / NOT_RUN / 已知限制
 
-1. 全量 offline：首跑 3 failed（基线 tzdata + e2e 并发 flake + 0027 诊断闭包），复跑（无并发，诊断一行修复后）
-   仅余基线 tzdata（1 failed / 4904 passed，`pytest_exit=1`），两次并列见 §4。
+1. 全量 offline：首跑 3 failed（基线 tzdata + e2e 并发 flake + 0027 诊断闭包）；上一轮复跑（无并发）与
+   修复轮复跑（无并发，含 P1/P2）均仅余基线 tzdata（1 failed / 4904 passed，`pytest_exit=1`）；三次并列见 §4。
 2. 0027 downgrade：项目惯例禁用，NOT_RUN。
 3. demo reset：未实现 R5 reset；既有 `v4_demo_seed.gc_tenant` 在组织存在 business_tasks 时拒绝
    （`V4_GC_BUSINESS_DEPENDENCY`），故 R5 任务不会被 demo reset 误删；"reset 不碰非 demo"为
