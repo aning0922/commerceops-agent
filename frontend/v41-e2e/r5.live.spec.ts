@@ -19,8 +19,8 @@ const web=env('R5_WEB_ORIGIN');
 const evidence=env('R5_EVIDENCE_DIR');
 const control=env('R5_CONTROL_ORIGIN');
 const controlToken=env('R5_CONTROL_TOKEN');
-const loginName=env('R5_LOGIN');
-const loginPassword=env('R5_PASSWORD');
+const loginName=(index:number)=>env(`R5_LOGIN_${index}`);
+const loginPassword=(index:number)=>env(`R5_PASSWORD_${index}`);
 const demoLogin=env('R5_DEMO_LOGIN');
 const demoPassword=env('R5_DEMO_PASSWORD');
 const shopA=env('R5_SHOP_A');
@@ -97,11 +97,6 @@ async function sampleDraft(page:Page):Promise<Json>{
 
 async function confirmDraft(page:Page,draftId:string):Promise<{receipt:Json;readback:Json;lookup:Json}>{
   const confirm=waitPost(page,`/api/v5/r5/actions/drafts/${draftId}/confirm`);
-  const readback=waitGet(page,`/api/v5/r5/actions/drafts/${draftId}`);
-  const anyLookup=page.waitForResponse(response=>{
-    const url=new URL(response.url());
-    return url.origin===api&&url.pathname.startsWith('/api/v5/r5/actions/confirmations/')&&response.request().method()==='GET';
-  },{timeout:20000});
   await page.getByRole('button',{name:'确认生成内部任务'}).click();
   const dialog=page.getByRole('dialog',{name:'确认生成内部任务'});
   await expect(dialog).toBeVisible();
@@ -113,12 +108,15 @@ async function confirmDraft(page:Page,draftId:string):Promise<{receipt:Json;read
   }
   const body=await response.json() as Json;
   const receipt=body.receipt as Json;
-  const read=await readback;
-  expect(read.status()).toBe(200);
-  const lookupResponse=await anyLookup;
-  expect(new URL(lookupResponse.url()).pathname).toBe(`/api/v5/r5/actions/confirmations/${receipt.request_key}`);
+  // Independent read-only server reads (same cookies) so the observation never races the UI's
+  // own pre-decision draft fetch.
+  const readbackResponse=await page.request.get(`${api}/api/v5/r5/actions/drafts/${draftId}`);
+  expect(readbackResponse.status()).toBe(200);
+  const readback=await readbackResponse.json() as Json;
+  const lookupResponse=await page.request.get(`${api}/api/v5/r5/actions/confirmations/${receipt.request_key}`);
   expect(lookupResponse.status()).toBe(200);
-  return {receipt,readback:(await (await read.json() as Promise<Json>)),lookup:(await (await lookupResponse.json() as Promise<Json>))};
+  const lookup=await lookupResponse.json() as Json;
+  return {receipt,readback,lookup};
 }
 
 function r5Keys(page:Page):Promise<string[]>{
@@ -135,7 +133,7 @@ function r5Keys(page:Page):Promise<string[]>{
 test('A5-G1: full chain with server-echoed card and readback at 1440/1280/390',async({page})=>{
   const shots:Shot[]=[];
   const observations:Json={};
-  await login(page,loginName,loginPassword);
+  await login(page,loginName(1),loginPassword(1));
   await openWorkspace(page);
   await expect(page.getByRole('status').filter({hasText:'模型未启用'})).toBeVisible();
   await chooseShop(page,shopA);
@@ -178,7 +176,7 @@ test('A5-G1: full chain with server-echoed card and readback at 1440/1280/390',a
   await expect(page.getByText(receipt.execution_id,{exact:true})).toBeVisible();
   await expect(page.getByText(receipt.item_id,{exact:true})).toBeVisible();
   await expect(page.getByText('CONFIRMED',{exact:true})).toBeVisible();
-  await expect(page.getByText('confirmed',{exact:true})).toBeVisible();
+  await expect(card.getByText('confirmed',{exact:true})).toBeVisible();
 
   observations.final_viewports={};
   for(const width of [1440,1280,390]){
@@ -197,7 +195,7 @@ test('A5-G1: full chain with server-echoed card and readback at 1440/1280/390',a
 
 test('A5-G2/G3: proposal re-read, provenance and reject path',async({page})=>{
   const shots:Shot[]=[];
-  await login(page,loginName,loginPassword);
+  await login(page,loginName(2),loginPassword(2));
   await openWorkspace(page);
   await chooseShop(page,shopA);
 
@@ -237,7 +235,7 @@ test('A5-G2/G3: proposal re-read, provenance and reject path',async({page})=>{
   await expect(page.getByRole('heading',{name:'内部任务回读'})).toBeVisible();
   await expect(page.getByText('服务端未提供（拒绝无任务）')).toBeVisible();
   await expect(page.getByText('REJECTED',{exact:true})).toBeVisible();
-  await expect(page.getByText('rejected',{exact:true})).toBeVisible();
+  await expect(card.getByText('rejected',{exact:true})).toBeVisible();
   await noOverflow(page);
   await shot(page,'g3-rejected',sourceSha,shots);
   save('g2-g3-reject',{draft,receipt:body.receipt,screenshots:shots});
@@ -245,7 +243,7 @@ test('A5-G2/G3: proposal re-read, provenance and reject path',async({page})=>{
 
 test('A5-G3: expired draft surfaces the server code and clears pending',async({page,request})=>{
   const shots:Shot[]=[];
-  await login(page,loginName,loginPassword);
+  await login(page,loginName(3),loginPassword(3));
   await openWorkspace(page);
   await chooseShop(page,shopA);
   const created=await sampleDraft(page);
@@ -270,7 +268,7 @@ test('A5-G3: expired draft surfaces the server code and clears pending',async({p
 });
 
 test('A5-G2: aborted confirm stays unknown and only read-only lookup is used',async({page})=>{
-  await login(page,loginName,loginPassword);
+  await login(page,loginName(4),loginPassword(4));
   await openWorkspace(page);
   await chooseShop(page,shopA);
   const created=await sampleDraft(page);
@@ -328,7 +326,7 @@ test('A5-G3: demo tenant drafts carry the server demo_tenant marker',async({page
 
 test('A5-G2: shop switch, logout and revocation clear sensitive state',async({page,request})=>{
   const shots:Shot[]=[];
-  await login(page,loginName,loginPassword);
+  await login(page,loginName(5),loginPassword(5));
   await openWorkspace(page);
   await chooseShop(page,shopA);
   const first=await sampleDraft(page);
@@ -350,12 +348,26 @@ test('A5-G2: shop switch, logout and revocation clear sensitive state',async({pa
   await page.setViewportSize({width:390,height:900});
   await noOverflow(page);
   await shot(page,'g2-before-logout',sourceSha,shots);
+
+  // Seed a real pending record through an aborted confirm, then prove logout clears it.
+  const abortConfirm=(route:any)=>{
+    const url=new URL(route.request().url());
+    if(url.pathname===`/api/v5/r5/actions/drafts/${secondDraft.draft_id}/confirm`) return route.abort('failed');
+    return route.continue();
+  };
+  await page.route('**/api/v5/r5/**',abortConfirm);
+  await page.getByRole('button',{name:'确认生成内部任务'}).click();
+  await page.getByRole('dialog',{name:'确认生成内部任务'}).getByRole('button',{name:'确认',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'未决的原确认'})).toBeVisible();
+  expect((await r5Keys(page)).length).toBe(1);
+  await page.unroute('**/api/v5/r5/**',abortConfirm);
+
   await page.getByRole('button',{name:'退出'}).click();
   await expect(page.getByLabel('账号')).toBeVisible();
   await expect(page.getByText(secondDraft.draft_id,{exact:true})).not.toBeVisible();
   expect(await r5Keys(page)).toEqual([]);
 
-  await login(page,loginName,loginPassword);
+  await login(page,loginName(5),loginPassword(5));
   await openWorkspace(page);
   await chooseShop(page,shopA);
   const third=await sampleDraft(page);
