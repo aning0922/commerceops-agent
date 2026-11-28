@@ -28,7 +28,7 @@
 | A5-G4 V4 contract | `npm --prefix frontend run test:contract` | 0 | **90 passed** | 7.8s |
 | A5-G4 schema 同步 | `npm --prefix frontend run check:read-schema` | 0 | 冻结 schema/候选全部匹配 | — |
 | A5-G4 既有纯测试 | `node --test frontend/v41-tests/*.test.mjs` | 0 | **93 passed / 0 failed**（含新增 19） | 0.44s |
-| A5-G4 文档 | `uv run --frozen python -m scripts.check_docs` | 0 | 373 files / errors 0 | — |
+| A5-G4 文档 | `uv run --frozen python -m scripts.check_docs` | 0 | 374 files / errors 0（加入本文件后复跑；首次 373） | — |
 | N01（既有） | `python -m tests.e2e.web.run_c09_n01 --m3-pgvector` | — | **NOT_RUN**（§3.1） | — |
 
 环境：项目固定工具链 `scripts/bootstrap_tools.py`（Node 24.21.0 / npm 11.19.0 / gitleaks 8.30.1，SHA256 校验），`npm ci --ignore-scripts` 退出码 0；Playwright 1.64.0 + 本机 chromium。
