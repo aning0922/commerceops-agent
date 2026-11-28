@@ -11,9 +11,9 @@ const principal={
 };
 const sessionBody={
   schema_version:'p3-web-v1',identity_mode:'session',server_time:'2026-11-28T00:00:00Z',trace_id:TRACE,
-  principal,csrf_token:'csrf-token-value',absolute_expires_at:'2026-11-28T08:00:00Z',idle_expires_at:'2026-11-28T00:30:00Z',
+  principal,csrf_token:'csrf123',absolute_expires_at:'2026-11-28T08:00:00Z',idle_expires_at:'2026-11-28T00:30:00Z',
 };
-const csrfBody={schema_version:'p3-web-v1',identity_mode:'anonymous_bootstrap',server_time:'2026-11-28T00:00:00Z',trace_id:TRACE,csrf_token:'bootstrap-token',bootstrap_expires_at:'2026-11-28T00:05:00Z'};
+const csrfBody={schema_version:'p3-web-v1',identity_mode:'anonymous_bootstrap',server_time:'2026-11-28T00:00:00Z',trace_id:TRACE,csrf_token:'boot123',bootstrap_expires_at:'2026-11-28T00:05:00Z'};
 const failure=(code,status)=>new Response(JSON.stringify({schema_version:'p3-web-v1',status:'REJECTED',trace_id:TRACE,error:{code,safe_message:'x',retryable:false}}),{status,headers:{'content-type':'application/json'}});
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
 
@@ -29,18 +29,18 @@ test('csrf and login parse the existing /api/v1 auth responses',async(t)=>{
     assert.equal(String(url),'http://127.0.0.1:9999/api/v1/auth/csrf');
     return json(csrfBody);
   });
-  assert.equal(await client.csrf(),'bootstrap-token');
+  assert.equal(await client.csrf(),'boot123');
 
   stubFetch(t,async(url,init)=>{
     assert.equal(String(url),'http://127.0.0.1:9999/api/v1/auth/login');
     assert.equal(init.method,'POST');
-    assert.equal(new Headers(init.headers).get('x-csrf-token'),'bootstrap-token');
+    assert.equal(new Headers(init.headers).get('x-csrf-token'),'boot123');
     return json(sessionBody);
   });
-  const session=await client.login('r5-op-1','secret','bootstrap-token');
+  const session=await client.login('r5-op-1','secret','boot123');
   assert.deepEqual(session,{
     principal_id:principal.principal_id,organization_id:principal.organization_id,auth_version:3,
-    csrf_token:'csrf-token-value',absolute_expires_at:'2026-11-28T08:00:00Z',idle_expires_at:'2026-11-28T00:30:00Z',
+    csrf_token:'csrf123',absolute_expires_at:'2026-11-28T08:00:00Z',idle_expires_at:'2026-11-28T00:30:00Z',
   });
 
   stubFetch(t,async()=>json(csrfBody));
@@ -79,13 +79,13 @@ test('logout requires the confirmed receipt; network failures are login errors',
   const client=new R5SessionClient('http://127.0.0.1:9999');
   stubFetch(t,async(url,init)=>{
     assert.equal(String(url),'http://127.0.0.1:9999/api/v1/auth/logout');
-    assert.equal(new Headers(init.headers).get('x-csrf-token'),'csrf-token-value');
+    assert.equal(new Headers(init.headers).get('x-csrf-token'),'csrf123');
     return json({schema_version:'p3-web-v1',identity_mode:'session',server_time:'2026-11-28T00:00:00Z',trace_id:TRACE,logged_out:true});
   });
-  await client.logout('csrf-token-value');
+  await client.logout('csrf123');
 
   stubFetch(t,async()=>json({schema_version:'p3-web-v1',identity_mode:'session',server_time:'2026-11-28T00:00:00Z',trace_id:TRACE,logged_out:false}));
-  await assert.rejects(()=>client.logout('csrf-token-value'),(error)=>error instanceof R5SessionError&&error.code==='LOGIN_UNAVAILABLE');
+  await assert.rejects(()=>client.logout('csrf123'),(error)=>error instanceof R5SessionError&&error.code==='LOGIN_UNAVAILABLE');
   stubFetch(t,async()=>{throw new TypeError('offline');});
-  await assert.rejects(()=>client.logout('csrf-token-value'),(error)=>error instanceof R5SessionError&&error.code==='LOGIN_UNAVAILABLE');
+  await assert.rejects(()=>client.logout('csrf123'),(error)=>error instanceof R5SessionError&&error.code==='LOGIN_UNAVAILABLE');
 });
