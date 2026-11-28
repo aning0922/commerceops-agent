@@ -8,7 +8,7 @@
 
 | Gate | 命令 | 退出码 | 计数 | 耗时 |
 |---|---|---:|---|---:|
-| A4-G0 | `pytest tests/r5 -m offline -q` | 0 | 158 passed / 35 deselected | 1.79s |
+| A4-G0 | `pytest tests/r5 -m offline -q` | 0 | 158 passed / 37 deselected | 1.21s |
 | A4-G0/G1/G2/G3 | `pytest tests/r5 -m integration -q`（自有 PG） | 0 | **37 passed** / 158 deselected（含 P1-01 app 角色 2 例） | 95.36s |
 | A4-G1 并发 | `test_actions_pg.py::test_same_key_ten_concurrent_confirms_create_one_item` | 0 | 10 线程并发 × 10 次同键 → 1 item/1 execution/1 evidence/1 confirmation | — |
 | A4-G2 分域 | `test_actions_pg.py::test_confirm_creates_single_internal_chain` | 0 | approvals/items/executions 各 1；`v41_action_receipts`/`p3_observations`/`analysis_reports`/`commerce_snapshots` 均 0 | — |
