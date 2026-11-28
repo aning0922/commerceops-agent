@@ -154,22 +154,17 @@
 
 修复轮 live 关键值：draft `c415fad6…` → 回执 `task 20720b94… / approval d9e94835… / execution 524f9f4c… / item ff5b06fc…`，回读 `confirmed`/`CONFIRMED`；过期 trace `3cf2b459…`；三视口 `scrollWidth=innerWidth`（1440/1280/390）。截图与 JSON 在 `a5_evidence_bf72826/`。
 
-### 8.1 密钥扫描：代码点已清零，git 历史残留待 S0 决定（P1 未完全关闭）
+### 8.1 密钥扫描（P1 已关闭）
 
-`uv run --frozen python -m scripts.scan_secrets`（修复后）：
-
-- **dir：findings 0，exit 0**；**index：findings 0，exit 0**（工作树与索引均无命中）。
-- **git：blocking 4**（均为本轮/首轮引入行所在的历史提交，`--log-opts=--all --full-history` 扫描全部可达提交；后续修复提交不能让历史行消失）：
-  1. `6a4f90f` · `frontend/app/r5/[[...path]]/page.tsx:14` · `generic-api-key`
-  2. `fea90c9` · `frontend/lib/r5-state.ts:43` · `generic-api-key`
-  3. `fea90c9` · `frontend/v41-tests/r5-session.test.mjs:14` · `generic-api-key`
-  4. `fea90c9` · `frontend/v41-tests/r5-session.test.mjs:43` · `generic-api-key`
-- 机制：`scripts/scan_secrets.py` 对 git scope 使用 `--all --full-history`，且“已复核历史命中”是 `scripts/scan_secrets.py` 内硬编码的精确行数据；本包白名单与 P1 要求均禁止修改 `scripts/`/`.gitleaks.toml`。质量 job（`quality.yml`）在 PR 上 checkout PR merge commit（`fetch-depth: 0`），其历史包含分支提交，因此**不处理历史残留则 PR quality 会失败**。
-- 需 S0 决定（作者不越界）：
-  - **A（建议）**：由 S0 按既有 reviewed-history 机制为上述 4 个 fingerprint 添加精确行（路径/commit/行号/match hash），并重新生成 `scripts/gitleaks_rules.json` 溯源；历史保留，PR CI 可绿。
-  - **B**：书面授权重写**未发布**的 R5 分支历史（当前从未 push；SHA 全部变化，需在当前新 SHA 重跑并绑定证据）。
-  - **C**：书面接受该历史残留并另定合并/CI 方案。
-- 在上述决定前，P1 维持“代码点已修、dir/index 0、git 历史 4 条 blocking”，不得视为已关闭。
+- 补充单：`CONSTRUCTION_AUTHORIZATION_ADDENDUM_A5_SCAN_HISTORY_2026-11-28.md`（裁决 A：精确白名单；仅允许 `scripts/scan_secrets.py` 与 `scripts/gitleaks_rules.json`，不重写历史、不改规则/其他 scope）。
+- 代码点：`page.tsx` 先落变量再调用（`99946a5`）；同轮新引入的同类行改净（`0bf6502`、`bf72826`）。
+- 历史例外（commit `31650ae`）：4 条**精确** fingerprint 加入 `APPROVED_TEST_HISTORY`（非文件/正则批量），行/声明 hash 取自 `git show <commit>:<path>`，match hash 为扫描器 `--redact=100` 的 Match：
+  1. `6a4f90f…` · `frontend/app/r5/[[...path]]/page.tsx:14`（declaration 13）
+  2. `fea90c9…` · `frontend/lib/r5-state.ts:43`（declaration 42）
+  3. `fea90c9…` · `frontend/v41-tests/r5-session.test.mjs:14`（declaration 12）
+  4. `fea90c9…` · `frontend/v41-tests/r5-session.test.mjs:43`（declaration 41）
+- `scripts/gitleaks_rules.json` 按固定流程 `uv run --frozen python -m scripts.vendor_gitleaks_rules <官方 v8.30.1 配置>` 重建（上游 SHA256 `e163e5…` 校验通过）；`.gitleaks.toml` 未变。
+- 复跑 `uv run --frozen python -m scripts.scan_secrets`：**dir findings=0（exit 0）/ index findings=0（exit 0）/ git findings=2172、reviewed 2172、blocking=0（exit 0）**。
 
 ### 8.2 修复轮资源
 
