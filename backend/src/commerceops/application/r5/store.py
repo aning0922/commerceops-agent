@@ -5,11 +5,19 @@ from uuid import UUID, uuid4
 
 from psycopg import errors
 from psycopg.types.json import Jsonb
+from pydantic import ValidationError
 
 from commerceops.application.r5 import contracts as dto
 from commerceops.application.r5 import ledger
 from commerceops.domain.commerce_values import canonical_bytes
 from commerceops.infrastructure.database import DatabaseSettings, connect
+
+# 并发冲突（死锁/序列化失败/锁不可用）统一为可重试冲突码，不泄露数据库细节。
+RETRYABLE_DB_ERRORS = (
+    errors.DeadlockDetected,
+    errors.SerializationFailure,
+    errors.LockNotAvailable,
+)
 
 
 def _job_ref(row: dict[str, Any]) -> dto.StoredJobRef:
@@ -121,7 +129,16 @@ class R5LedgerStore:
                 existing = _receipt_row(db, command.shop_id, command.request_key)
                 if existing is not None:
                     return self._replayed(existing, command)
-                preview = dto.SettlementPreview.model_validate_json(row["canonical_preview"])
+                try:
+                    preview = dto.SettlementPreview.model_validate_json(row["canonical_preview"])
+                except ValidationError:
+                    raise dto.LedgerRejected("PREVIEW_TAMPERED") from None
+                # P2-03：确认时重算摘要，不信任库内可能被篡改的 canonical_preview。
+                if (
+                    preview.file_digest != row["file_digest"]
+                    or ledger.preview_digest(preview) != row["job_digest"]
+                ):
+                    raise dto.LedgerRejected("PREVIEW_TAMPERED")
                 now_row = db.execute("SELECT clock_timestamp() AS now").fetchone()
                 if now_row is None:
                     raise dto.LedgerRejected("RESOURCE_NOT_FOUND")
@@ -210,6 +227,8 @@ class R5LedgerStore:
                 return _receipt(receipt)
         except errors.UniqueViolation as error:
             return self._unique_violation(command, error)
+        except RETRYABLE_DB_ERRORS:
+            raise dto.LedgerRejected("CONCURRENT_CONFLICT") from None
 
     def _unique_violation(
         self, command: dto.ConfirmLedgerImport, error: errors.UniqueViolation

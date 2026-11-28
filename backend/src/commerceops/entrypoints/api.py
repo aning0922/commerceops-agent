@@ -40,9 +40,12 @@ def create_app(
     inquiry_config: InquiryConfig | None = None,
     copy_deployment: CopyDeployment | None = None,
     v4_demo_config: DemoConfig | None = None,
+    r5_actions_enabled: bool = False,
 ) -> FastAPI:
     if inquiry_config is not None and (web_config is None or replenishment_store is None):
         raise ValueError("inquiry requires explicit Web session configuration")
+    if r5_actions_enabled and web_config is None:
+        raise ValueError("r5 actions require explicit Web session configuration")
     if (
         copy_deployment is not None
         and copy_deployment.enabled
@@ -124,6 +127,10 @@ def create_app(
             )
         )
         app.state.copy_openapi = copy_openapi()
+    if r5_actions_enabled and web_config is not None:
+        from commerceops.entrypoints.r5_http import install_r5
+
+        install_r5(app, web_config)
     # 所有请求校验错误均由固定400处理，移除FastAPI默认422文档。
     schema = app.openapi()
     if daily_enabled:
@@ -195,6 +202,7 @@ def main() -> None:
                     enabled=copy_enabled == "true",
                     expected_sha256=os.environ.get("COMMERCEOPS_M3_COPY_CONFIG_SHA256"),
                 ),
+                r5_actions_enabled=os.environ.get("COMMERCEOPS_R5_ACTIONS_ENABLED") == "true",
             )
         except (ValueError, OSError):
             raise SystemExit("P3配置无效，请核对本阶段私有配置") from None

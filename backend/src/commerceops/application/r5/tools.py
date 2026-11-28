@@ -57,6 +57,7 @@ class ProfitDataset:
     """调用方装载的合成利润输入；binding 为本数据集摘要，随结果披露。"""
 
     shop_key: str
+    shop_id: str
     currency: str
     timezone: str
     binding: str
@@ -97,6 +98,8 @@ class SyntheticProfitSource:
             raise ValueError("INVALID_OBSERVED_AT")
         if type(dataset.shop_key) is not str or not dataset.shop_key:
             raise ValueError("INVALID_SHOP_KEY")
+        if type(dataset.shop_id) is not str or not 1 <= len(dataset.shop_id) <= 64:
+            raise ValueError("INVALID_SHOP_ID")
         shop_timezone(dataset.timezone)
         prefix = f"{dataset.shop_key}/"
         if any(not key.startswith(prefix) for key in dataset.labels):
@@ -181,7 +184,12 @@ class ProfitTool:
             raise ValueError("UNSUPPORTED_TOOL")
         dataset = self._source.dataset
         args = call.args
-        if args.shop_key != context.shop_key or args.shop_key != dataset.shop_key:
+        # 数据源自身绑定 shop_id：参数、上下文、数据集三者必须同店，防止跨店套用。
+        if (
+            args.shop_key != context.shop_key
+            or args.shop_key != dataset.shop_key
+            or context.shop_id != dataset.shop_id
+        ):
             raise ValueError("SHOP_MISMATCH")
         rows = self._source.scanned_rows()
         as_of = dataset.observed_at

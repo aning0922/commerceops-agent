@@ -57,6 +57,8 @@ LedgerIssueCode = Literal[
     "CURRENCY_MISMATCH",
     "SHOP_MISMATCH",
     "INVALID_TIMEZONE",
+    "PREVIEW_TAMPERED",
+    "CONCURRENT_CONFLICT",
 ]
 SettlementIssueCode = Literal[
     "EMPTY_DATA",

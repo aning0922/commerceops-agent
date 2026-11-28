@@ -413,6 +413,8 @@ class AgentContext(Strict):
 class AgentIdentityPort(Protocol):
     async def authorize(self, context: AgentContext, call: AgentCall | None) -> bool: ...
 
+    async def permits(self, context: AgentContext, permission: str) -> bool: ...
+
 
 class AgentChoicePort(Protocol):
     evidence_mode: Literal["offline_stub", "actual_provider"]

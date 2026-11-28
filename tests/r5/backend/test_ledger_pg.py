@@ -244,13 +244,18 @@ def test_expired_job_is_rejected_without_effects(
     preview = _preview("shop-a", "shop-a-2026-10.csv")
     job = store.save_preview(shop_a, preview, request_key=uuid4())
     with connect(owner) as db:
-        db.execute(
-            """UPDATE business.r5_import_jobs
+        # 0027 守卫禁止运行角色改写期限；owner 夹具显式绕过以模拟过期任务。
+        db.execute("ALTER TABLE business.r5_import_jobs DISABLE TRIGGER r5_job_write")
+        try:
+            db.execute(
+                """UPDATE business.r5_import_jobs
             SET created_at = clock_timestamp() - interval '20 minutes',
                 expires_at = clock_timestamp() - interval '10 minutes'
             WHERE id=%s""",
-            (job.job_id,),
-        )
+                (job.job_id,),
+            )
+        finally:
+            db.execute("ALTER TABLE business.r5_import_jobs ENABLE TRIGGER r5_job_write")
     with pytest.raises(dto.LedgerRejected) as caught:
         store.confirm(
             dto.ConfirmLedgerImport(

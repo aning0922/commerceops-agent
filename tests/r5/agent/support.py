@@ -76,6 +76,7 @@ def profit_source(shop: str) -> SyntheticProfitSource:
     }
     dataset = ProfitDataset(
         shop_key=shop,
+        shop_id=shop,
         currency="TWD" if shop == "shop-a" else "CNY",
         timezone=TIMEZONE,
         binding=golden_binding(),
@@ -142,6 +143,7 @@ def shop_a_complete_source() -> SyntheticProfitSource:
     return SyntheticProfitSource(
         ProfitDataset(
             shop_key=base.shop_key,
+            shop_id=base.shop_id,
             currency=base.currency,
             timezone=base.timezone,
             binding=base.binding,
@@ -155,15 +157,25 @@ def shop_a_complete_source() -> SyntheticProfitSource:
 
 
 class AllowIdentity:
-    """按 tool_call_id 拒绝的授权桩；None 表示登录级复核。"""
+    """按 tool_call_id/权限域拒绝的授权桩；None 表示登录级复核。"""
 
-    def __init__(self, deny: frozenset[str] = frozenset()) -> None:
+    DEFAULT_PERMISSIONS = frozenset({"commerce.read", "r5.profit.read"})
+
+    def __init__(
+        self,
+        deny: frozenset[str] = frozenset(),
+        permissions: frozenset[str] | None = None,
+    ) -> None:
         self.deny = deny
+        self.permissions = self.DEFAULT_PERMISSIONS if permissions is None else permissions
         self.calls: list[str | None] = []
 
     async def authorize(self, context: AgentContext, call: AgentCall | None) -> bool:
         self.calls.append(None if call is None else call.tool_call_id)
         return call is None or call.tool_call_id not in self.deny
+
+    async def permits(self, context: AgentContext, permission: str) -> bool:
+        return permission in self.permissions
 
 
 def context(
@@ -172,15 +184,14 @@ def context(
     question: str = "比较上月利润与库存",
     initial_skus: tuple[str, ...] = COMMERCE_SKUS,
 ) -> AgentContext:
-    fixture = commerce_fixture()
     return AgentContext(
         request_id="req-a3-0001",
         principal_id="principal-a3",
         organization_id="org-a3",
-        shop_id=fixture.source.shop_id,
+        shop_id=shop_key,
         identity_id="identity-a3",
         auth_version=1,
-        source_binding=fixture.source.provenance.raw_hash,
+        source_binding=commerce_fixture().source.provenance.raw_hash,
         profit_binding=golden_binding(),
         question=question,
         shop_key=shop_key,

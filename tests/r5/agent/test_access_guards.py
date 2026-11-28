@@ -45,6 +45,9 @@ class CountingIdentity:
         self.seen += 1
         return self.seen <= self.allow
 
+    async def permits(self, context: AgentContext, permission: str) -> bool:
+        return True
+
 
 class OffScriptChooser:
     evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"

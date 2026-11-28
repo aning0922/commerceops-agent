@@ -264,6 +264,9 @@ async def run_turn(
             binding = registry.get(call.name)
             if binding is None or binding.spec.effect not in ALLOWED_EFFECTS:
                 raise Stop("tool_denied")
+            # 工具声明的 permission 由服务端身份端口复核；声明本身不构成授权。
+            if not await bounded(partial(identity.permits, context, binding.spec.permission)):
+                raise Stop("tool_denied")
             if counts.get(call.name, 0) + 1 > binding.spec.max_calls_per_turn:
                 raise Stop("budget_exceeded")
             based = set(choice.based_on)

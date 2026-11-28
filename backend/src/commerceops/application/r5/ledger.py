@@ -93,6 +93,21 @@ def _material(
     }
 
 
+def preview_digest(preview: dto.SettlementPreview) -> str:
+    """从预览内容重算 job_digest；确认时不得信任库内旧摘要。"""
+    return facts_hash(
+        _material(
+            preview.shop_key,
+            preview.file_digest,
+            preview.mapping,
+            preview.headers,
+            preview.row_count,
+            preview.issues,
+            preview.lines,
+        )
+    )
+
+
 def _build(
     shop_key: str,
     state: Literal["DISCOVERED", "READY", "INVALID"],
