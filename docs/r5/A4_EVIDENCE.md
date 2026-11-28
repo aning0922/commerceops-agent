@@ -8,15 +8,15 @@
 
 | Gate | 命令 | 退出码 | 计数 | 耗时 |
 |---|---|---:|---|---:|
-| A4-G0 | `pytest tests/r5 -m offline -q` | 0 | 158 passed / 37 deselected | 1.21s |
-| A4-G0/G1/G2/G3 | `pytest tests/r5 -m integration -q`（自有 PG） | 0 | **37 passed** / 158 deselected（含 P1-01 app 角色 2 例） | 95.36s |
+| A4-G0 | `pytest tests/r5 -m offline -q` | 0 | **158 passed / 38 deselected（196 collected）** | 1.21s（修复轮整跑；末例加入后收集数 158/196 已核对） |
+| A4-G0/G1/G2/G3 | `pytest tests/r5 -m integration -q`（自有 PG） | 0 | **38 passed / 158 deselected（196 collected）**；修复轮整跑 37 passed/95.36s + 新增 `test_decided_draft_does_not_leak_state_to_peers` 单独 1 passed/5.49s；审查实测 38 | 95.36s + 5.49s |
 | A4-G1 并发 | `test_actions_pg.py::test_same_key_ten_concurrent_confirms_create_one_item` | 0 | 10 线程并发 × 10 次同键 → 1 item/1 execution/1 evidence/1 confirmation | — |
 | A4-G2 分域 | `test_actions_pg.py::test_confirm_creates_single_internal_chain` | 0 | approvals/items/executions 各 1；`v41_action_receipts`/`p3_observations`/`analysis_reports`/`commerce_snapshots` 均 0 | — |
 | A4-G3 | `test_demo_tenant_marker_is_persisted_and_separated`、`test_cross_shop_peer_and_approver_cannot_confirm` | 0 | demo_tenant true/false 各 1；跨店/跨组织/他人草稿 404；同店无角色 403 | — |
 | A4-G4 M3 | M3 七文件 `-m offline -q` | 0 | 98 passed | 3.17s |
 | A4-G4 P3/M1 | `test_p3_pg.py test_p3_approval_pg.py test_p3_execution_pg.py test_p3_revalidation_pg.py -m integration` | 0 | **72 passed**（修复轮复跑） | 328.11s |
 | 金标 | `scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
-| 静态 | `ruff check` / `ruff format --check` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 669 files / 265 files / 669 files / 372 docs | — |
+| 静态 | `ruff check` / `ruff format --check` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1046 files / 1046 files / 670 files / 372 docs | — |
 | 敏感扫描 | `scripts.scan_secrets` | 0 | findings 2168（全部 reviewed public false positive）/ blocking 0 | — |
 | 全量 offline | `pytest -m offline -q`（固定工具链） | 见 §4 | 见 §4 | 见 §4 |
 
@@ -107,14 +107,15 @@ pytest_exit=1
 
 | 项 | 修复 | 证据 |
 |---|---|---|
-| P1-01 | `grant_runtime` 追加 R5 action 三表 SELECT/INSERT、drafts 仅 `UPDATE(status,approval_ref)`、`EXECUTE r5_demo_tenant(uuid)`、0026 import 三表 SELECT/INSERT + jobs `UPDATE(state,committed_at)`（存在性守卫，legacy 修订安全） | `tests/r5/actions/test_runtime_grants_pg.py`：fresh 顺序 migrate→setup-checkpointer→grant-runtime；`commerceops_app` create→confirm→1 item；app 角色 HTTP 401/403/404 与跨主体负例；2 passed / 6.35s |
+| P1-01 | `grant_runtime` 追加 R5 action 三表 SELECT/INSERT、drafts 仅 `UPDATE(status,approval_ref)`、`EXECUTE r5_demo_tenant(uuid)`、0026 import 三表 SELECT/INSERT + jobs `UPDATE(state,committed_at)`（存在性守卫，legacy 修订安全）。注：jobs 的 `UPDATE(state,committed_at)` 是 0026 `r5_import_jobs` 既有条件授权的镜像，不是扩权 | `tests/r5/actions/test_runtime_grants_pg.py`：fresh 顺序 migrate→setup-checkpointer→grant-runtime；`commerceops_app` create→confirm→1 item；app 角色 HTTP 401/403/404 与跨主体负例；2 passed / 6.35s |
 | P2-02 | 非创建人一律 404（按草稿查询回执前校验所有权） | `test_decided_draft_does_not_leak_state_to_peers`（1 passed） |
 | P2-05 | app 角色 HTTP 负例：anonymous_bootstrap 401、错误 CSRF、无 Origin、跨主体、confirm 非法 UUID | 同上 runtime 测试 |
 | P2-06 | `/confirm` 非法 UUID → 404（不再 503） | 同上 |
 | P2-01/03 | S0 书面追认（R5 回执表；夹具 `shop_id=shop_key`） | `docs/r5/A4_DESIGN.md` §7；P2-03 的 A5 UUID 映射义务已注明 |
 | 挂账 | P2-07/08/09/10/11/12 | 记入 A4 验收/A5/A-full 清单 |
+| P2-D3 | `REVOKE → grant-runtime → 断言恢复` 的授权恢复测试 | 记为 **A5 前置**（本轮保持 docs-only，不改测试） |
 
-修复轮回归：R5 offline 158 / integration 37（95.36s）；M3 98；P3 72（最终树复跑见 §1）；
+修复轮回归：R5 offline 158 / integration **38**（整跑 37 + 末例单独 1；收集 196）；M3 98；P3 72（最终树复跑见 §1）；
 全量 offline 无并发见 §4 修复轮。
 
 ## 6. 资源清理（2026-11-28，台北）
