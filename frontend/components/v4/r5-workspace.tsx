@@ -22,7 +22,7 @@ const SAMPLE:R5DraftForm={
   source_ref:'r5-golden-1/shop-a/2026-10',
 };
 
-export function R5Workspace({session,context,contextState,selectedShop,onSelectShop,draft,draftBusy,receipt,lookup,pending,busy,notice,onCreate,onDecide,onLookupPending,onReRead,onClearDraft,onLogout,onRefresh}:{
+export function R5Workspace({session,context,contextState,selectedShop,onSelectShop,draft,draftBusy,receipt,lookup,pending,busy,notice,blocked,onCreate,onDecide,onLookupPending,onReRead,onClearDraft,onLogout,onRefresh}:{
   session:R5SessionInfo|null;
   context:R5Context|null;
   contextState:'idle'|'loading'|'error';
@@ -35,6 +35,7 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
   pending:R5PendingRecord|null;
   busy:boolean;
   notice:R5Notice|null;
+  blocked:boolean;
   onCreate:(form:R5DraftForm)=>Promise<{ok:boolean;issue?:FormIssue|null}>;
   onDecide:(decision:'confirm'|'reject',reason:string|null)=>Promise<void>;
   onLookupPending:()=>Promise<void>;
@@ -51,7 +52,7 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
   const dialog=useRef<HTMLDialogElement>(null);
   const opener=useRef<HTMLButtonElement|null>(null);
   const shops=operatorShops(context);
-  const ready=!!session&&!!context&&draftReadyForDecision(draft,context)&&!receipt;
+  const ready=!!session&&!!context&&draftReadyForDecision(draft,context)&&!receipt&&!blocked;
   const update=<K extends keyof R5DraftForm>(key:K,value:R5DraftForm[K])=>{
     setForm(current=>({...current,[key]:value}));
   };
@@ -209,7 +210,8 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
                   <button className={styles.danger} type="button" disabled={busy}
                     onClick={(event)=>openDecision('reject',event.currentTarget)}>拒绝</button>
                 </>}
-                {!ready&&!receipt&&<p className={styles.muted}>草稿当前不可确认（状态、身份或店铺授权不满足）。</p>}
+                {!ready&&!receipt&&!blocked&&<p className={styles.muted}>草稿当前不可确认（状态、身份或店铺授权不满足）。</p>}
+                {blocked&&<p role="status" className={styles.muted}>服务端已判定该草稿过期，确认/拒绝已停止；请重新创建草稿。</p>}
                 <button className={styles.secondary} type="button" disabled={busy} onClick={onClearDraft}>清空本次会话</button>
               </div>
             </article>

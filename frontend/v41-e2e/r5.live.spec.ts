@@ -170,12 +170,13 @@ test('A5-G1: full chain with server-echoed card and readback at 1440/1280/390',a
   expect(readback.draft.status).toBe('confirmed');
   expect(lookup.status).toBe('CONFIRMED');
 
-  await expect(page.getByRole('heading',{name:'内部任务回读'})).toBeVisible();
-  await expect(page.getByText(receipt.task_id,{exact:true})).toBeVisible();
-  await expect(page.getByText(receipt.approval_id,{exact:true})).toBeVisible();
-  await expect(page.getByText(receipt.execution_id,{exact:true})).toBeVisible();
-  await expect(page.getByText(receipt.item_id,{exact:true})).toBeVisible();
-  await expect(page.getByText('CONFIRMED',{exact:true})).toBeVisible();
+  const readbackPanel=page.getByRole('region',{name:'内部任务回读'});
+  await expect(page.getByRole('heading',{name:'内部任务回读',exact:true})).toBeVisible();
+  await expect(readbackPanel.getByText(receipt.task_id,{exact:true})).toBeVisible();
+  await expect(readbackPanel.getByText(receipt.approval_id,{exact:true})).toBeVisible();
+  await expect(readbackPanel.getByText(receipt.execution_id,{exact:true})).toBeVisible();
+  await expect(readbackPanel.getByText(receipt.item_id,{exact:true})).toBeVisible();
+  await expect(readbackPanel.getByText('CONFIRMED',{exact:true})).toBeVisible();
   await expect(card.getByText('confirmed',{exact:true})).toBeVisible();
 
   observations.final_viewports={};
@@ -186,7 +187,6 @@ test('A5-G1: full chain with server-echoed card and readback at 1440/1280/390',a
     const size=await page.evaluate(()=>({doc:document.documentElement.scrollWidth,width:window.innerWidth}));
     (observations.final_viewports as Json)[String(width)]=size;
   }
-  // Keyboard/focus: the dialog returns focus to its opener when cancelled.
   await page.getByRole('button',{name:'清空本次会话'}).click();
   await expect(page.getByRole('article',{name:'结构化业务卡'})).not.toBeVisible();
   observations.screenshots=shots;
@@ -232,7 +232,7 @@ test('A5-G2/G3: proposal re-read, provenance and reject path',async({page})=>{
   expect(response.status()).toBe(200);
   const body=await response.json() as Json;
   expect(body.receipt.decision).toBe('reject');
-  await expect(page.getByRole('heading',{name:'内部任务回读'})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'内部任务回读',exact:true})).toBeVisible();
   await expect(page.getByText('服务端未提供（拒绝无任务）')).toBeVisible();
   await expect(page.getByText('REJECTED',{exact:true})).toBeVisible();
   await expect(card.getByText('rejected',{exact:true})).toBeVisible();
@@ -259,8 +259,10 @@ test('A5-G3: expired draft surfaces the server code and clears pending',async({p
   const body=await response.json() as Json;
   expect(body.error.code).toBe('DRAFT_EXPIRED');
   await expect(page.getByText('草稿已过期，请重新创建')).toBeVisible();
-  await expect(page.getByRole('heading',{name:'内部任务回读'})).not.toBeVisible();
-  await expect(page.getByRole('heading',{name:'未决的原确认'})).not.toBeVisible();
+  await expect(page.getByRole('heading',{name:'内部任务回读',exact:true})).not.toBeVisible();
+  await expect(page.getByRole('heading',{name:'未决的原确认',exact:true})).not.toBeVisible();
+  await expect(page.getByRole('button',{name:'确认生成内部任务'})).not.toBeVisible();
+  await expect(page.getByText('服务端已判定该草稿过期，确认/拒绝已停止；请重新创建草稿。')).toBeVisible();
   expect(await r5Keys(page)).toEqual([]);
   await noOverflow(page);
   await shot(page,'g3-expired',sourceSha,shots);
@@ -378,7 +380,7 @@ test('A5-G2: shop switch, logout and revocation clear sensitive state',async({pa
   await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(page.getByLabel('账号')).toBeVisible();
   await expect(page.getByText(thirdDraft.draft_id,{exact:true})).not.toBeVisible();
-  await expect(page.getByRole('heading',{name:'内部任务回读'})).not.toBeVisible();
+  await expect(page.getByRole('heading',{name:'内部任务回读',exact:true})).not.toBeVisible();
   expect(await r5Keys(page)).toEqual([]);
   await noOverflow(page);
   await shot(page,'g2-revoked',sourceSha,shots);

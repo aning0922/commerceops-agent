@@ -30,6 +30,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
   const [lookup,setLookup]=useState<R5Lookup|null>(null);
   const [pending,setPending]=useState<R5PendingRecord|null>(null);
   const [busy,setBusy]=useState(false);
+  const [blockedDraft,setBlockedDraft]=useState<string|null>(null);
   const [notice,setNotice]=useState<R5Notice|null>(null);
   const contextRef=useRef<R5Context|null>(null);
   const selectedShopRef=useRef('');
@@ -43,7 +44,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     contextRef.current=null;selectedShopRef.current='';
     setSession(null);setSessionState('anon');setContext(null);setContextState('idle');
     setDraft(null);setReceipt(null);setLookup(null);setPending(null);
-    setSelectedShop('');setDraftBusy(false);setBusy(false);
+    setSelectedShop('');setDraftBusy(false);setBusy(false);setBlockedDraft(null);
     setNotice(message);
   },[]);
 
@@ -62,7 +63,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     if(change==='shop'){
       selectedShopRef.current='';
       setSelectedShop('');
-      setDraft(null);setReceipt(null);setLookup(null);
+      setDraft(null);setReceipt(null);setLookup(null);setBlockedDraft(null);
       setNotice({kind:'warning',message:'店铺授权已失效：已清空草稿、回执与本地选择',trace:null});
     }
   },[invalidateSession]);
@@ -177,7 +178,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     if(id===selectedShopRef.current) return;
     selectedShopRef.current=id;
     setSelectedShop(id);
-    setDraft(null);setReceipt(null);setLookup(null);setPending(null);
+    setDraft(null);setReceipt(null);setLookup(null);setPending(null);setBlockedDraft(null);
     setNotice(null);
   },[]);
 
@@ -214,7 +215,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
         setNotice({kind:'error',message:'草稿身份或店铺与当前上下文不一致，已清空',trace:result.trace_id});
         return {ok:false};
       }
-      setDraft(created);setReceipt(null);setLookup(null);
+      setDraft(created);setReceipt(null);setLookup(null);setBlockedDraft(null);
       setNotice({kind:'status',message:'服务端已生成草稿；请人工确认或拒绝。',trace:null});
       return {ok:true};
     }catch(error){
@@ -273,6 +274,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
           clearPending(sessionStorage,key,record.shop_id);setPending(null);
           if(error.status===401){invalidateSession('会话已失效，请重新登录');return;}
           if(error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return;}
+          if(error.code==='DRAFT_EXPIRED') setBlockedDraft(current.draft_id);
           await readBack(fresh.draft.draft_id,null);
           setNotice({kind:'error',message:errorMessage(error.code),trace:error.traceId});
           return;
@@ -328,7 +330,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
   },[draft,receipt,busy,readBack]);
 
   const clearDraft=useCallback(()=>{
-    setDraft(null);setReceipt(null);setLookup(null);
+    setDraft(null);setReceipt(null);setLookup(null);setBlockedDraft(null);
     setNotice({kind:'status',message:'已清空本页草稿与回执；服务端草稿仍在 TTL 内，可重新创建。',trace:null});
   },[]);
 
@@ -344,6 +346,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
       selectedShop={selectedShop} onSelectShop={chooseShop}
       draft={draft} draftBusy={draftBusy} receipt={receipt} lookup={lookup} pending={pending}
       busy={busy} notice={notice}
+      blocked={blockedDraft!==null&&blockedDraft===draft?.draft_id}
       onCreate={createDraft} onDecide={decide} onLookupPending={lookupPending}
       onReRead={reRead} onClearDraft={clearDraft} onLogout={()=>void logout()} onRefresh={refresh}/>;
   }
