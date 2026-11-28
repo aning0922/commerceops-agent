@@ -156,7 +156,7 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
 `AgentTrace`/后端轨迹中。`build_tool_messages` 的 `results[*].name` 因此恒为可见名，
 内部名不出现在模型输入里（测试逐名断言）。
 
-**授权绑定（`tool_ledger.U01Grant`）**：窗口 2026-11-28T02:00–04:00Z、总调用 ≤60、
+**授权绑定（`tool_ledger.U01Grant`）**：窗口 2026-11-29T02:00–04:00Z（北京时间 11-29 10:00–12:00，第二窗口）、总调用 ≤60、
 总成本 ≤USD 0.30、单 stage ≤USD 0.10、工具清单与 prompt version 全部与签署单一致；
 任一不符 → `U01ConfigMismatch`，构造/预检/加载授权 JSON 均 fail-closed。
 
@@ -169,18 +169,22 @@ cumulative_calls/cumulative_cost/stop_required`；`reserve` 即按上界占用�
 
 **A3 专用预检（`tool_ledger.preflight` + `scripts/r5_agent_demo.py --preflight`）**：
 验证 grant 字段/窗口状态、工具集、prompt version、ledger 可读未触限且路径可写、
-key 文件存在/常规文件/非符号链接/0600/属主/1–512 字节（仅 stat，不读内容），
+key 文件存在/常规文件/非符号链接/0600/属主/1–512 字节（仅 stat，不读内容）、
+**pricing 文件**（存在、常规、非符号链接、0600；schema 仅 `version/input_per_million/
+output_per_million`；version 必须 `ds-v41-peak-20261010`；两价格为有限正数），
 不发起任何请求；输出 `READY/NOT_READY`、窗口状态与逐项检查，`key_read:false`、
-`actual_provider_requests:0`。这与解释器的 `model_probe verify-config` 分开，是其补充而非替代。
+`actual_provider_requests:0`。缺 `--pricing` 或 pricing 非法 → 不得 READY。
+这与解释器的 `model_probe verify-config` 分开，是其补充而非替代；第二窗口补充单要求
+pricing 文件路径 `~/.config/commerceops/r5-g5-pricing.json`（600）。
 
 **live 入口**：`--live` 无 grant 或无 key-file → `NOT_RUN/U01_NOT_EFFECTIVE`（不读 key）；
 窗口外 → `NOT_RUN/U01_WINDOW_NOT_OPEN`（不构造 ledger、不读 key）；
-窗口内先预检，失败 → `NOT_RUN/PREFLIGHT_FAILED`；通过后才读取 key、构造适配器并发起调用。
-本包不发起任何真实请求。
+窗口内先预检（含 pricing），失败 → `NOT_RUN/PREFLIGHT_FAILED`；通过后才读取 key、
+加载 pricing、构造适配器并发起调用。本包不发起任何真实请求。
 
 ### 6.4 当前证据状态
 
-U-01 窗口已签（2026-11-28T02:00–04:00Z）但**尚未到达**，且增量复核未完成 →
+U-01 第二窗口已签（2026-11-29T02:00–04:00Z，北京时间 11-29 10:00–12:00）但**尚未到达**，且增量复核未完成 →
 **A3-G5 NOT_RUN**。预检/台账/live 闸门的离线测试已覆盖；窗口内且复核通过后才允许真实发送，
 未完成则记 NOT_RUN、不续窗。
 
@@ -213,7 +217,7 @@ U-01 窗口已签（2026-11-28T02:00–04:00Z）但**尚未到达**，且增量�
 | A3-G5 | **NOT_RUN**（窗口已签未到 + 增量复核未完成）；端口闸门、预算台账、A3 预检与 live 拒绝路径有离线测试 |
 | R4 工具集/版本 | `tests/r5/agent/test_model_tools.py`：4 个可见名映射、目录仅 4 项、内部/未列名拒绝、stub 仅说可见名、prompt 版本、第二轮 prompt 的 `results[*].name` 全为可见名且无内部名 |
 | R5 台账 | `tests/r5/agent/test_g5_ledger.py`：grant 字段核验、严格加载、0600 原子文件、60 次/单 stage/总额上限、未知 usage/cost 记 null 并停、无秘密；`test_tool_calls_adapter.py` 另证 live 缺台账/stub 台账即 `LEDGER_REQUIRED` |
-| R6 预检 | `tests/r5/agent/test_g5_preflight.py`：窗口状态、key 0600/非符号链接/属主/大小、ledger 未触限、脚本 `--preflight` READY、`--live` 无 grant/窗口外/窗口内失败均不读 key 不发请求 |
+| R6 预检 | `tests/r5/agent/test_g5_preflight.py`：窗口状态、key 0600/非符号链接/属主/大小、pricing 存在/0600/三字段/固定版本/正有限价格（缺失与非法负例）、ledger 未触限、脚本 `--preflight` READY、`--live` 无 grant/缺口 pricing/窗口外/窗口内失败均不读 key 不发请求 |
 | 利润口径 | `tests/r5/agent/test_profit_tool.py`：空 SKU 全店 600/3500、COMPLETE+头程 −130、SKU 过滤、跨店/时区/30 天/`date.max` 边界 |
 | A3-G6 | `pytest tests/r5 -m offline`、`pytest -m offline`、`ruff`、`mypy`、`scripts.check_docs` |
 | 安全边界 | `tests/r5/agent/test_access_guards.py`：逐次权限复核、撤权、未知 `based_on`、未注册工具、利润期间越界/超 30 天 |

@@ -5,7 +5,6 @@ import asyncio
 import json
 import sys
 from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -21,10 +20,10 @@ from commerceops.adapters.model_explanation.tool_ledger import (
     U01ConfigMismatch,
     U01NotEffective,
     load_grant,
+    load_pricing,
     preflight,
 )
 from commerceops.application.commerce.readonly_inquiry_contracts import ReadResult
-from commerceops.application.model_explanation.contracts import Pricing
 from commerceops.application.r5.agent.contracts import AgentResult, ProfitResult
 from commerceops.application.r5.agent.loop import CONTRACT_LIMITS, run_turn
 from commerceops.application.r5.agent.stub import OfflineStubChooser
@@ -134,10 +133,12 @@ def _not_run(reason: str, detail: str) -> int:
 def _preflight(arguments: argparse.Namespace) -> int:
     if not arguments.grant or not arguments.key_file:
         return _not_run("U01_GRANT_REQUIRED", "预检需要 --grant 与 --key-file；未读取 key")
+    if not arguments.pricing:
+        return _not_run("U01_PRICING_REQUIRED", "预检需要 --pricing；未读取 key")
     try:
         grant = load_grant(arguments.grant)
         ledger = G5Ledger(arguments.ledger, grant)
-        report = preflight(grant, arguments.key_file, ledger)
+        report = preflight(grant, arguments.key_file, ledger, arguments.pricing)
     except (U01ConfigMismatch, LedgerError) as exc:
         return _not_run("PREFLIGHT_FAILED", str(exc))
     _emit(
@@ -153,15 +154,6 @@ def _preflight(arguments: argparse.Namespace) -> int:
         }
     )
     return 0 if report.ok else 2
-
-
-def _pricing(path: Any) -> Pricing:
-    raw = json.loads(path.read_text())
-    return Pricing(
-        version=str(raw["version"]),
-        input_per_million=Decimal(str(raw["input_per_million"])),
-        output_per_million=Decimal(str(raw["output_per_million"])),
-    )
 
 
 def _live(arguments: argparse.Namespace) -> int:
@@ -182,7 +174,8 @@ def _live(arguments: argparse.Namespace) -> int:
         return _not_run("PRICING_REQUIRED", "live 需要 --pricing；未发起请求")
     try:
         ledger = G5Ledger(arguments.ledger, grant)
-        report = preflight(grant, arguments.key_file, ledger, now=now)
+        report = preflight(grant, arguments.key_file, ledger, arguments.pricing, now=now)
+        pricing = load_pricing(arguments.pricing)
     except (U01ConfigMismatch, LedgerError) as exc:
         return _not_run("PREFLIGHT_FAILED", str(exc))
     if not report.ok:
@@ -205,7 +198,7 @@ def _live(arguments: argparse.Namespace) -> int:
             grant=grant,
             token_counter=counter,
             admission=ledger,
-            pricing=_pricing(arguments.pricing),
+            pricing=pricing,
             ledger=ledger,
         )
     except (U01NotEffective, U01ConfigMismatch, ValueError) as exc:

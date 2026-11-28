@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from commerceops.adapters.model_explanation.tool_ledger import (
+    PRICING_VERSION,
     TOOLS_PROMPT_VERSION,
     U01_BUDGET_USD,
     U01_MAX_CALLS,
@@ -80,4 +81,16 @@ def request(cost: str | None = "0.00336") -> BudgetRequest:
 def key_file(path: Path, mode: int = 0o600) -> Path:
     path.write_text("test-key-not-real\n")
     os.chmod(path, mode)
+    return path
+
+
+def pricing_json(path: Path, **overrides: object) -> Path:
+    values: dict[str, object] = {
+        "version": PRICING_VERSION,
+        "input_per_million": "0.30",
+        "output_per_million": "1.20",
+    }
+    values.update(overrides)
+    path.write_text(json.dumps(values) + "\n")
+    os.chmod(path, 0o600)
     return path

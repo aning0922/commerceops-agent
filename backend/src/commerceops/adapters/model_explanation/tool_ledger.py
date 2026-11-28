@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from commerceops.application.model_explanation.contracts import (
     BudgetRequest,
+    Pricing,
     Reservation,
     Usage,
 )
@@ -22,8 +23,10 @@ TOOLS_PROMPT_VERSION = "r5-agent-tool-v1"
 U01_MAX_CALLS = 60
 U01_BUDGET_USD = Decimal("0.30")
 U01_STAGE_BUDGET_USD = Decimal("0.10")
-U01_WINDOW_START = datetime(2026, 11, 28, 2, 0, tzinfo=UTC)
-U01_WINDOW_END = datetime(2026, 11, 28, 4, 0, tzinfo=UTC)
+U01_WINDOW_START = datetime(2026, 11, 29, 2, 0, tzinfo=UTC)
+U01_WINDOW_END = datetime(2026, 11, 29, 4, 0, tzinfo=UTC)
+PRICING_VERSION = "ds-v41-peak-20261010"
+PRICING_FIELDS = frozenset({"version", "input_per_million", "output_per_million"})
 LEDGER_SCHEMA = "r5-g5-ledger-v1"
 DEFAULT_LEDGER_PATH = Path.home() / ".config/commerceops/r5-g5-ledger.json"
 WindowStatus = Literal["NOT_OPEN", "ACTIVE", "EXPIRED"]
@@ -388,6 +391,37 @@ class G5Ledger:
         return _FileLock(self.lock_path)
 
 
+def _positive_price(value: object, code: str) -> Decimal:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)):
+        raise U01ConfigMismatch(code)
+    try:
+        parsed = Decimal(str(value))
+    except InvalidOperation:
+        raise U01ConfigMismatch(code) from None
+    if not parsed.is_finite() or parsed <= 0:
+        raise U01ConfigMismatch(code)
+    return parsed
+
+
+def load_pricing(path: Path) -> Pricing:
+    """严格读取 G5 pricing 文件：仅 3 字段、固定版本、正有限价格。"""
+
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise U01ConfigMismatch("PRICING_UNREADABLE") from None
+    if not isinstance(raw, dict) or set(raw) != PRICING_FIELDS:
+        raise U01ConfigMismatch("PRICING_FIELDS")
+    version = raw["version"]
+    if type(version) is not str or version != PRICING_VERSION:
+        raise U01ConfigMismatch("PRICING_VERSION_MISMATCH")
+    return Pricing(
+        version=version,
+        input_per_million=_positive_price(raw["input_per_million"], "PRICING_AMOUNT"),
+        output_per_million=_positive_price(raw["output_per_million"], "PRICING_AMOUNT"),
+    )
+
+
 @dataclass(frozen=True)
 class PreflightCheck:
     name: str
@@ -400,6 +434,25 @@ class PreflightReport:
     ok: bool
     window: WindowStatus
     checks: tuple[PreflightCheck, ...]
+
+
+def _pricing_checks(path: Path) -> tuple[PreflightCheck, ...]:
+    if path.is_symlink():
+        return (PreflightCheck("pricing_file", False, "SYMLINK"),)
+    try:
+        stat = path.stat()
+    except OSError:
+        return (PreflightCheck("pricing_file", False, "MISSING"),)
+    checks = [
+        PreflightCheck("pricing_file", path.is_file(), "TYPE"),
+        PreflightCheck("pricing_permissions", (stat.st_mode & 0o777) == 0o600, "MODE"),
+    ]
+    try:
+        load_pricing(path)
+        checks.append(PreflightCheck("pricing_schema", True, "SCHEMA"))
+    except U01ConfigMismatch as exc:
+        checks.append(PreflightCheck("pricing_schema", False, str(exc)))
+    return tuple(checks)
 
 
 def _key_checks(path: Path) -> tuple[PreflightCheck, ...]:
@@ -422,10 +475,11 @@ def preflight(
     grant: U01Grant,
     key_file: Path,
     ledger: G5Ledger,
+    pricing_file: Path,
     *,
     now: datetime | None = None,
 ) -> PreflightReport:
-    """A3 专用预检：窗口/台账/工具集/prompt/key 文件；不发起任何请求、不读 key 内容。"""
+    """A3 专用预检：窗口/台账/工具集/prompt/key/pricing；不发起请求、不读 key 内容。"""
 
     moment = (now or _utcnow()).astimezone(UTC)
     checks: list[PreflightCheck] = []
@@ -458,6 +512,7 @@ def preflight(
     except LedgerError as exc:
         checks.append(PreflightCheck("ledger", False, str(exc)))
     checks.extend(_key_checks(key_file))
+    checks.extend(_pricing_checks(pricing_file))
     return PreflightReport(
         ok=all(check.ok for check in checks),
         window=grant.window_status(moment),
@@ -470,6 +525,7 @@ __all__ = [
     "G5Ledger",
     "LEDGER_SCHEMA",
     "LedgerError",
+    "PRICING_VERSION",
     "PreflightCheck",
     "PreflightReport",
     "TOOLS_PROMPT_VERSION",
@@ -484,5 +540,6 @@ __all__ = [
     "WindowStatus",
     "decimal_text",
     "load_grant",
+    "load_pricing",
     "preflight",
 ]
