@@ -187,13 +187,20 @@ class R5ActionsStore:
                 ).fetchone()
                 if draft is None:
                     raise dto.ActionRejected("RESOURCE_NOT_FOUND")
-                replay = self._replay(db, actor, request, request_hash)
+                replay = self._replay_key(db, actor, request, request_hash)
                 if replay is not None:
                     return replay
+                # 非创建人一律 404：不得通过 DRAFT_ALREADY_DECIDED 泄露草稿存在/状态。
                 if draft["principal_id"] != actor.principal_id:
                     raise dto.ActionRejected("RESOURCE_NOT_FOUND")
                 if not role_scope(db, actor, draft["shop_id"], "operator"):
                     raise dto.ActionRejected("ACCESS_DENIED")
+                decided = db.execute(
+                    "SELECT 1 FROM business.r5_action_confirmations WHERE draft_id=%s",
+                    (request.draft_id,),
+                ).fetchone()
+                if decided is not None:
+                    raise dto.ActionRejected("DRAFT_ALREADY_DECIDED")
                 stamp = now(db)
                 if draft["status"] != "draft":
                     raise dto.ActionRejected("DRAFT_ALREADY_DECIDED")
@@ -258,7 +265,7 @@ class R5ActionsStore:
         ).fetchone()
         return bool(row is not None and row["demo"])
 
-    def _replay(
+    def _replay_key(
         self,
         db: DB,
         actor: WebActor,
@@ -269,21 +276,17 @@ class R5ActionsStore:
             RECEIPT_SQL + " WHERE c.principal_id=%s AND c.request_key=%s",
             (actor.principal_id, request.request_key),
         ).fetchone()
-        if by_key is not None:
-            if (
-                by_key["draft_id"] != request.draft_id
-                or by_key["request_hash"] != request_hash
-                or by_key["decision"] != request.decision
-                or by_key["expected_facts_hash"] != request.expected_facts_hash
-                or by_key["expected_version"] != request.expected_version
-            ):
-                raise dto.ActionRejected("IDEMPOTENCY_CONFLICT")
-            return _receipt(by_key, duplicate=True)
-        existing = db.execute(RECEIPT_SQL + " WHERE c.draft_id=%s", (request.draft_id,)).fetchone()
-        if existing is not None:
-            # 同草稿不同请求键：裁决为终态，绝不二次建项或静默重放。
-            raise dto.ActionRejected("DRAFT_ALREADY_DECIDED")
-        return None
+        if by_key is None:
+            return None
+        if (
+            by_key["draft_id"] != request.draft_id
+            or by_key["request_hash"] != request_hash
+            or by_key["decision"] != request.decision
+            or by_key["expected_facts_hash"] != request.expected_facts_hash
+            or by_key["expected_version"] != request.expected_version
+        ):
+            raise dto.ActionRejected("IDEMPOTENCY_CONFLICT")
+        return _receipt(by_key, duplicate=True)
 
     def _reject(
         self,

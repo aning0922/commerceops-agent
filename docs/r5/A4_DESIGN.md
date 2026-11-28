@@ -63,3 +63,35 @@ POST 无 CSRF/Origin 一律 403；请求体严格 JSON（重复键/NaN/超长拒
 - R5 不实现 M1 工作项的完成/关闭 UI（`ItemStore.visible_task` 只认 M1 kind）；A5 再接线。
 - 不校验 `sku_key` 前缀与 `shop_id` 的跨域映射（A1 身份映射是文本店铺键；无 DB 级映射）。
 - 无真实模型/平台/数据调用；无 push/PR/CI。
+
+## 6. P1-01 修复：fresh bootstrap 运行角色授权（2026-11-28 补充单）
+
+**问题**：0026/0027 的 app 角色 grant 以 `to_regrole('commerceops_app')` 为条件，fresh 部署顺序
+`migrate → setup-checkpointer → grant-runtime` 时角色尚不存在，r5 表/函数无授权，API 以
+`commerceops_app` 运行会在 `r5_demo_tenant`/draft 写入处 `InsufficientPrivilege`。
+
+**修复**（`entrypoints/database.py` 的 `grant_runtime`，仅追加、带存在性守卫）：
+R5 action 三表 `SELECT,INSERT`；drafts 仅 `UPDATE(status,approval_ref)`；
+`EXECUTE business.r5_demo_tenant(uuid)`；0026 R5 import 三表 `SELECT,INSERT` 及 jobs
+`UPDATE(state,committed_at)`（与 0026 迁移内既有授权一致）。不授予 DELETE/TRUNCATE/DDL，不改 M1 授权。
+`to_regclass`/`to_regprocedure` 守卫保证 legacy 修订（0015/0016）仍可执行 grant-runtime。
+
+**测试**：`tests/r5/actions/test_runtime_grants_pg.py` 以 fresh 顺序（migrate → setup-checkpointer →
+grant-runtime）建库，`commerceops_app` 登录后 create→confirm→1 item；HTTP 401/403/404 与跨主体负例
+均在 app 角色下运行。
+
+## 7. 审查追认与同轮修复
+
+- **P2-01（追认）**：`r5_action_confirmations` 为 R5 域原键回执/幂等表；权威业务链仍在
+  `business.approvals`/`replenishment_items`/`executions`，不使用 `v41_action_receipts`；
+  审计/对账口径 = `r5_action_confirmations` ∪ `business.web_requests`（本追认作为 C-07 §6.4 的
+  R5 域书面例外）。
+- **P2-03（追认）**：`tests/r5/agent/support.py` 的 `context()` 使用 `shop_id=shop_key`（文本键）
+  仅为测试夹具；A5 接入 DB UUID 时必须补 UUID 与文本 `shop_key` 的等值/不等值路径。
+- **P2-02（同轮修复）**：`confirm` 在按草稿查询回执前先校验所有权；非创建人一律 404，
+  不再以 `DRAFT_ALREADY_DECIDED` 泄露已裁决草稿的存在/状态。
+- **P2-05（同轮补测）**：app 角色 HTTP 负例覆盖 anonymous_bootstrap 401、错误 CSRF、无 Origin、
+  跨主体确认、confirm 非法 UUID 路径。
+- **P2-06（同轮修复）**：`/confirm` 路径 UUID 解析移入错误处理，非法 UUID → 404
+  `RESOURCE_NOT_FOUND`（不再 503）。
+- **挂账**：P2-07/08/09/10/11/12 记入 A4 验收/A5/A-full 清单。

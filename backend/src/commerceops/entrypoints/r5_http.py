@@ -221,10 +221,11 @@ def _router(config: WebConfig, store: R5ActionsStore) -> APIRouter:
     @router.post("/actions/drafts/{draft_id}/confirm")
     async def confirm(request: Request, draft_id: str) -> JSONResponse:
         try:
+            path = _identifier(draft_id)
             command = await _command(request, dto.ConfirmRequest)
         except dto.ActionRejected as error:
             return failure(error.code)
-        if command.draft_id != _identifier(draft_id):
+        if command.draft_id != path:
             return failure("INVALID_REQUEST")
         return _rejected(
             lambda: ok({"receipt": store.confirm(actor(request), command).model_dump(mode="json")})

@@ -345,3 +345,15 @@ def test_existing_m1_kinds_still_reject_evidence_gaps() -> None:
             )
         assert owned.count("replenishment_items") == 1
         assert owned.count("replenishment_plans") == 1
+
+
+def test_decided_draft_does_not_leak_state_to_peers() -> None:
+    with support.owned_database() as owned:
+        store = owned.store()
+        creator = owned.users["creator"].actor
+        draft = store.create_draft(creator, owned.draft())
+        store.confirm(creator, owned.confirm(draft))
+        for name in ("peer", "approver"):
+            with pytest.raises(dto.ActionRejected) as caught:
+                store.confirm(owned.users[name].actor, owned.confirm(draft))
+            assert caught.value.code == "RESOURCE_NOT_FOUND", name
