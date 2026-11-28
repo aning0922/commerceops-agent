@@ -51,7 +51,7 @@ pgvector 0.8.7），`127.0.0.1:55441`，卷 `r5a4-20261128-pgdata`；测试自�
 
 ## 4. 全量 offline（原始结果 + 分类）
 
-命令（固定工具链，后台运行；输出经 `tail` 管道，管道退出码为 0，pytest 原始摘要如下）：
+**首跑**（2026-11-28T09:14:34Z–09:38:27Z；后台，当时并发 P3 集成与 R5 集成；输出经 `tail` 管道，管道退出码为 0，pytest 原始摘要如下）：
 
 ```
 PATH=".tools/node/bin:.tools:$PATH" pytest -m offline -q
@@ -62,15 +62,27 @@ PATH=".tools/node/bin:.tools:$PATH" pytest -m offline -q
 |---|---|---|
 | `tests/test_commerce_contracts.py::test_midnight_fallback_uses_first_midnight_not_current_fold` | **基线同现**（America/Havana tzdata，`bf77e9a` 已有） | 保留原失败，不修环境、不重跑求绿 |
 | `tests/e2e/v41/test_runner.py::test_real_process_failure_accounting[timeout-1]` | **并发负载 flake**：全量运行时与 P3 集成/R5 集成并行；单独复跑 `0.85s` 通过 | 记录两次结果；未认定为 A4 回归 |
-| `tests/test_p4_migration_diagnostic.py::test_fixed_d97_closure_hashes_and_isolated_imports_are_offline` | **A4 引入的期望更新**：历史迁移闭包排除元组未含 `0027_r5_actions.py`（断言 Extra items）；与 2026-11-27「0026 补充单」先例相同，需在元组加一行 `"0027_"`（该文件不在 A4 白名单） | **未修，等 S0 窄授权**；单测复跑稳定失败（7.82s） |
+| `tests/test_p4_migration_diagnostic.py::test_fixed_d97_closure_hashes_and_isolated_imports_are_offline` | **A4 引入的期望更新**：历史迁移闭包排除元组未含 `0027_r5_actions.py`（断言 Extra items） | 已按补充单 `CONSTRUCTION_AUTHORIZATION_ADDENDUM_A4_0027_2026-11-28` 在元组加一行 `"0027_"`（提交 `a9368f4`）；单测复跑通过（5.84s） |
 
-差分口径：selected 4902+3=4905，deselected 811（A3 基线 4897+1=4898 / 784；
-增量来自 R5 新增用例与最终树 `tests/r5` 计数变化）。**不把本次全量写成整体通过。**
+**复跑**（2026-11-28T10:07:43Z–10:31:16Z；**不并发**任何 P3/integration；树 `a9368f4`）：
+
+```
+PATH=".tools/node/bin:.tools:$PATH" pytest -m offline -q
+1 failed, 4904 passed, 811 deselected, 4 warnings in 1411.08s (0:23:31)
+pytest_exit=1
+```
+
+| 失败 | 分类 | 处置 |
+|---|---|---|
+| `test_commerce_contracts.py::test_midnight_fallback_uses_first_midnight_not_current_fold` | **基线 tzdata 同现** | 保留原始 `pytest_exit=1`，不修环境、不重试 |
+
+差分：首跑 3 failed / 4902 passed → 复跑 1 failed / 4904 passed（+2：诊断一行修复后的闭包测试与 e2e `timeout-1`）；
+两次 selected 均为 4905、deselected 811。**首跑失败项与复跑结果并列保留，不合并为"基本通过"；复跑仅余基线 tzdata。**
 
 ## 5. 失败 / NOT_RUN / 已知限制
 
-1. 全量 offline：3 failed（基线 tzdata + e2e 并发 flake + 0027 诊断闭包待授权），见 §4；
-   未在无并发条件下整跑复验（等诊断授权后一次干净全量）。
+1. 全量 offline：首跑 3 failed（基线 tzdata + e2e 并发 flake + 0027 诊断闭包），复跑（无并发，诊断一行修复后）
+   仅余基线 tzdata（1 failed / 4904 passed，`pytest_exit=1`），两次并列见 §4。
 2. 0027 downgrade：项目惯例禁用，NOT_RUN。
 3. demo reset：未实现 R5 reset；既有 `v4_demo_seed.gc_tenant` 在组织存在 business_tasks 时拒绝
    （`V4_GC_BUSINESS_DEPENDENCY`），故 R5 任务不会被 demo reset 误删；"reset 不碰非 demo"为
