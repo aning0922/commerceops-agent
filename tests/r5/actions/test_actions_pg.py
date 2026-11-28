@@ -200,13 +200,16 @@ def test_cross_shop_peer_and_approver_cannot_confirm() -> None:
     with support.owned_database() as owned:
         store = owned.store()
         draft = store.create_draft(owned.users["creator"].actor, owned.draft())
-        for name in ("peer", "approver", "other"):
+        for name in ("peer", "approver", "other", "demo"):
             with pytest.raises(dto.ActionRejected) as caught:
                 store.confirm(owned.users[name].actor, owned.confirm(draft))
             assert caught.value.code == "RESOURCE_NOT_FOUND", name
         with pytest.raises(dto.ActionRejected) as caught:
             store.create_draft(owned.users["other"].actor, owned.draft(shop=owned.shop_a))
         assert caught.value.code == "ACCESS_DENIED"
+        with pytest.raises(dto.ActionRejected) as caught:
+            store.create_draft(owned.users["demo"].actor, owned.draft(shop=owned.shop_a))
+        assert caught.value.code == "RESOURCE_NOT_FOUND"
         assert owned.count("business_tasks") == 0
 
 
