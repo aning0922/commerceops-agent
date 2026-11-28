@@ -118,3 +118,59 @@
 1. `r5-a5-review` 在独立只读环境核对 `e7da967`（tree `6735d3f`）源码、白名单与证据；特别复核：`decide` 依赖闭包、撤权/过期清理路径、严格响应校验与“无前端权威状态”边界。
 2. 名称建议：独立审查如发现问题，由作者在本分支追加修复提交并重跑受影响的 Gate；不 push/不建 PR。
 3. 合并与 N01 由 S0 按后续授权处理；G5（真实模型）仍为独立窗口。
+
+---
+
+## 8. 修复轮（review `e7da967`：P1-A5-01 + P2-A5-01/02/03/04/06/07/08）
+
+**受测代码 SHA**：`bf728268f911f20bb98fc1008077387a007359a4`（tree 见增量报告；其后仅 docs-only）
+**证据目录（仓库外）**：`~/Library/Application Support/Claude-3p/side-session-notes/local_2a62ea43-16a3-4b1a-a27f-f880f093ad8f/a5_evidence_bf72826/`
+
+| 项 | 修复 | 证据 |
+|---|---|---|
+| P1-A5-01 | `page.tsx` 先落 `endpoint`/`localHttp` 变量再调用 `approvedApiOrigin`；行为不变 | `scan_secrets`：**dir 0 / index 0**；git 历史残留见 §8.1 |
+| P2-A5-01 | 401/403 仅清可见作用域（draft/receipt/selectedShop/session），**保留按身份作用域 pending**；退出才全清；文案区分服务端未确认终止 | live 用例 7：abort 产生 pending（1 键）→ revoke-session → 401 回登录（仍 1 键、草稿不可见）→ 同账号重登 → 选店后“未决的原确认”重现 → 只读 lookup `UNKNOWN`（`request_key 12216afb…`，POST 不重发） |
+| P2-A5-02 | 店铺 `<select>` 在 busy/draftBusy 时禁用；确认/回读 await 后经 `stillCurrentInScope`（会话 principal+auth_version、selectedShop、operator grant）丢弃迟到结果 | 纯函数单测 8 分支（身份/版本/店铺/授权/session 空）；迟到 200 分支代码走查 |
+| P2-A5-03 | 登出失败文案：“本地已清空；服务端会话未能确认终止…” | 代码走查 |
+| P2-A5-04 | `sku_key` 上限 96→97（`text(...,1,97)`、表单 `maxLength=97`） | 单测：97 接受、98 拒绝 |
+| P2-A5-06 | 新增 `frontend/v41-tests/r5-session.test.mjs`（csrf/login/session/logout 解析与错误映射、桩 fetch） | 4 例通过 |
+| P2-A5-07 | 卡片标签改“草稿计划版本”，并注明确认后计划版本由服务端决定 | 视觉/代码走查 |
+| P2-A5-08 | 未就绪时“进入主会话”改为非交互 `<span aria-disabled>`，键盘不可激活 | 代码走查 |
+| P2-A5-05 | 三视口完整交互仍是证据限制（未新增 390/1280 全链） | 维持原限制记录 |
+
+### 8.0 修复轮 Gate（绑定 `bf72826`）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---:|---|---:|
+| live | `R5_SOURCE_SHA=bf72826 uv run … run_evidence.py`（7 用例） | 0 | **7 passed / 0 failed** | Playwright 14.8s |
+| 纯测试 | `node --test frontend/v41-tests/*.test.mjs` | 0 | **99 passed / 0 failed**（R5 25） | 0.46s |
+| typecheck | `npm --prefix frontend run typecheck` | 0 | — | — |
+| build | `npm --prefix frontend run build` | 首跑 1（SecurityFatal 提示）/重试 0 | `Compiled successfully` | — |
+| V4 Web | `npm --prefix frontend run test:web` | 0 | 13 passed | 15.8s |
+| B04 | `playwright test --config playwright.b04-offline.config.ts` | 0 | 8 passed | 27.0s |
+| contract | `npm --prefix frontend run test:contract` | 0 | 90 passed | 7.5s |
+| schema | `npm --prefix frontend run check:read-schema` | 0 | 匹配 | — |
+| docs | `uv run --frozen python -m scripts.check_docs` | 0 | 374 files / 0 errors | — |
+
+修复轮 live 关键值：draft `c415fad6…` → 回执 `task 20720b94… / approval d9e94835… / execution 524f9f4c… / item ff5b06fc…`，回读 `confirmed`/`CONFIRMED`；过期 trace `3cf2b459…`；三视口 `scrollWidth=innerWidth`（1440/1280/390）。截图与 JSON 在 `a5_evidence_bf72826/`。
+
+### 8.1 密钥扫描：代码点已清零，git 历史残留待 S0 决定（P1 未完全关闭）
+
+`uv run --frozen python -m scripts.scan_secrets`（修复后）：
+
+- **dir：findings 0，exit 0**；**index：findings 0，exit 0**（工作树与索引均无命中）。
+- **git：blocking 4**（均为本轮/首轮引入行所在的历史提交，`--log-opts=--all --full-history` 扫描全部可达提交；后续修复提交不能让历史行消失）：
+  1. `6a4f90f` · `frontend/app/r5/[[...path]]/page.tsx:14` · `generic-api-key`
+  2. `fea90c9` · `frontend/lib/r5-state.ts:43` · `generic-api-key`
+  3. `fea90c9` · `frontend/v41-tests/r5-session.test.mjs:14` · `generic-api-key`
+  4. `fea90c9` · `frontend/v41-tests/r5-session.test.mjs:43` · `generic-api-key`
+- 机制：`scripts/scan_secrets.py` 对 git scope 使用 `--all --full-history`，且“已复核历史命中”是 `scripts/scan_secrets.py` 内硬编码的精确行数据；本包白名单与 P1 要求均禁止修改 `scripts/`/`.gitleaks.toml`。质量 job（`quality.yml`）在 PR 上 checkout PR merge commit（`fetch-depth: 0`），其历史包含分支提交，因此**不处理历史残留则 PR quality 会失败**。
+- 需 S0 决定（作者不越界）：
+  - **A（建议）**：由 S0 按既有 reviewed-history 机制为上述 4 个 fingerprint 添加精确行（路径/commit/行号/match hash），并重新生成 `scripts/gitleaks_rules.json` 溯源；历史保留，PR CI 可绿。
+  - **B**：书面授权重写**未发布**的 R5 分支历史（当前从未 push；SHA 全部变化，需在当前新 SHA 重跑并绑定证据）。
+  - **C**：书面接受该历史残留并另定合并/CI 方案。
+- 在上述决定前，P1 维持“代码点已修、dir/index 0、git 历史 4 条 blocking”，不得视为已关闭。
+
+### 8.2 修复轮资源
+
+容器 `r5a5-20261128-pg` Exited(0)；卷保留；13000/18081/18082 关闭；临时凭据已删除；回归套件改写的 tracked `frontend/evidence/**` 已恢复，工作树 clean；未 push/PR/CI/模型调用。
