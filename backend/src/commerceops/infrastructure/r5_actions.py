@@ -252,13 +252,11 @@ class R5ActionsStore:
 
     @staticmethod
     def _demo(db: DB, organization_id: UUID) -> bool:
-        return (
-            db.execute(
-                "SELECT 1 FROM business.v4_demo_tenants WHERE organization_id=%s",
-                (organization_id,),
-            ).fetchone()
-            is not None
-        )
+        # 运行角色无权读 v4_demo_tenants；0027 的 SECURITY DEFINER 布尔探针只暴露存在性。
+        row = db.execute(
+            "SELECT business.r5_demo_tenant(%s) AS demo", (organization_id,)
+        ).fetchone()
+        return bool(row is not None and row["demo"])
 
     def _replay(
         self,

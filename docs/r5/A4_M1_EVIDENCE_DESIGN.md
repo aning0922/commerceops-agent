@@ -108,6 +108,9 @@ business_tasks(kind='r5_action', state='queued'→'completed')
 `operation_key='r5-action:'||draft_id`、`approval.consumed_at=execution.completed_at`、`completed_at<approval.expires_at`。
 不读取 `p3_observations`/`analysis_reports`/`commerce_snapshots`。
 
+另新增 `business.r5_demo_tenant(uuid) RETURNS boolean`（SECURITY DEFINER）：运行角色 `commerceops_app`
+无 `v4_demo_tenants` 读权限，该布尔探针只暴露"组织是否 demo"，用于 D-Q02 标记；不授予表级 SELECT。
+
 ### 3.3 隔离证据（测试断言）
 
 1. p3 行负例：`executions.evidence_kind` 默认 p3 + NULL snapshot → CHECK 拒绝；items 同。

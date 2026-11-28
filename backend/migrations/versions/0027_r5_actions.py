@@ -442,6 +442,12 @@ DECLARE e business.executions; BEGIN
 """
 
 R5_GUARDS = r"""
+CREATE FUNCTION business.r5_demo_tenant(org uuid) RETURNS boolean LANGUAGE sql STABLE
+SECURITY DEFINER SET search_path=pg_catalog,business AS $$
+ SELECT EXISTS(SELECT 1 FROM business.v4_demo_tenants WHERE organization_id=org)
+$$;
+REVOKE ALL ON FUNCTION business.r5_demo_tenant(uuid) FROM PUBLIC;
+
 CREATE FUNCTION business.r5_draft_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP='DELETE' THEN
@@ -484,6 +490,7 @@ DO $$ BEGIN IF to_regrole('commerceops_app') IS NOT NULL THEN
  GRANT UPDATE(status,approval_ref) ON business.r5_action_drafts TO commerceops_app;
  GRANT SELECT,INSERT ON business.r5_action_evidence TO commerceops_app;
  GRANT SELECT,INSERT ON business.r5_action_confirmations TO commerceops_app;
+ GRANT EXECUTE ON FUNCTION business.r5_demo_tenant(uuid) TO commerceops_app;
 END IF; END $$;
 """
 
