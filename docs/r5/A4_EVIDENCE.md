@@ -78,3 +78,13 @@ PATH=".tools/node/bin:.tools:$PATH" pytest -m offline -q
 4. R5 工作项完成/关闭（`ItemStore` 只认 M1 kind）与 A5 Web 未实现。
 5. `sku_key` 前缀与 DB `shop_id` 无结构映射（A1 身份是文本店铺键）。
 6. 未 push/PR/CI；未调用 provider/真实平台/真实数据。
+
+## 6. 资源清理（2026-11-28，台北）
+
+| 项 | 状态 |
+|---|---|
+| 容器 `r5a4-20261128-pg` | **Exited (0)**（镜像 `commerceops-m3-pgvector:8ee1df0-v1`，PostgreSQL 17.11） |
+| 卷 `r5a4-20261128-pgdata` | **保留**（未删除） |
+| 端口 `127.0.0.1:55441` | 无监听 |
+| 临时凭据目录 `/private/tmp/r5-a4-20261128`（`pg-pass`/`app-pass`） | 已删除 |
+| 仓库外其他资源 | 无新网络/无其他容器；`.tools`/`frontend/node_modules` 为 gitignore 构建产物 |
