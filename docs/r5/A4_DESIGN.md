@@ -73,7 +73,7 @@ POST 无 CSRF/Origin 一律 403；请求体严格 JSON（重复键/NaN/超长拒
 **修复**（`entrypoints/database.py` 的 `grant_runtime`，仅追加、带存在性守卫）：
 R5 action 三表 `SELECT,INSERT`；drafts 仅 `UPDATE(status,approval_ref)`；
 `EXECUTE business.r5_demo_tenant(uuid)`；0026 R5 import 三表 `SELECT,INSERT` 及 jobs
-`UPDATE(state,committed_at)`（与 0026 迁移内既有授权一致）。不授予 DELETE/TRUNCATE/DDL，不改 M1 授权。
+`UPDATE(state,committed_at)`（0026 迁移内既有条件授权的**镜像，非扩权**）。不授予 DELETE/TRUNCATE/DDL，不改 M1 授权。
 `to_regclass`/`to_regprocedure` 守卫保证 legacy 修订（0015/0016）仍可执行 grant-runtime。
 
 **测试**：`tests/r5/actions/test_runtime_grants_pg.py` 以 fresh 顺序（migrate → setup-checkpointer →
