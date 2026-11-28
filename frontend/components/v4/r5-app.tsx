@@ -1,0 +1,353 @@
+'use client';
+
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {R5ApiError,R5Client} from '../../lib/r5-client';
+import {R5SessionClient,R5SessionError} from '../../lib/r5-session';
+import {
+  draftBodyFromForm,draftReadyForDecision,errorMessage,identityKey,scopeChange,validateDraftForm,
+} from '../../lib/r5-state';
+import {
+  clearAllPending,clearPending,loadPending,savePending,type R5PendingRecord,
+} from '../../lib/r5-pending';
+import type {R5Context,R5Draft,R5DraftForm,R5Lookup,R5Receipt,R5SessionInfo} from '../../lib/r5-types';
+import {R5Home} from './r5-home';
+import {R5Workspace} from './r5-workspace';
+import type {R5Notice} from './r5-ui';
+
+type SessionState='checking'|'anon'|'active';
+
+export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace'}){
+  const [sessionClient]=useState(()=>new R5SessionClient(origin));
+  const [api]=useState(()=>new R5Client(origin));
+  const [session,setSession]=useState<R5SessionInfo|null>(null);
+  const [sessionState,setSessionState]=useState<SessionState>('checking');
+  const [context,setContext]=useState<R5Context|null>(null);
+  const [contextState,setContextState]=useState<'idle'|'loading'|'error'>('idle');
+  const [selectedShop,setSelectedShop]=useState('');
+  const [draft,setDraft]=useState<R5Draft|null>(null);
+  const [draftBusy,setDraftBusy]=useState(false);
+  const [receipt,setReceipt]=useState<R5Receipt|null>(null);
+  const [lookup,setLookup]=useState<R5Lookup|null>(null);
+  const [pending,setPending]=useState<R5PendingRecord|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState<R5Notice|null>(null);
+  const contextRef=useRef<R5Context|null>(null);
+  const selectedShopRef=useRef('');
+  const contextSeq=useRef(0);
+  const sessionRef=useRef<R5SessionInfo|null>(null);
+  sessionRef.current=session;
+
+  const resetLocal=useCallback((message:R5Notice|null)=>{
+    contextSeq.current++;
+    try{clearAllPending(sessionStorage);}catch{/* storage unavailable: nothing persisted */}
+    contextRef.current=null;selectedShopRef.current='';
+    setSession(null);setSessionState('anon');setContext(null);setContextState('idle');
+    setDraft(null);setReceipt(null);setLookup(null);setPending(null);
+    setSelectedShop('');setDraftBusy(false);setBusy(false);
+    setNotice(message);
+  },[]);
+
+  const invalidateSession=useCallback((message:string)=>{
+    resetLocal({kind:'error',message,trace:null});
+  },[resetLocal]);
+
+  const applyContext=useCallback((next:R5Context)=>{
+    const change=scopeChange(contextRef.current,next,selectedShopRef.current||null);
+    contextRef.current=next;
+    setContext(next);
+    if(change==='identity'){
+      invalidateSession('身份或权限已变化，请重新登录');
+      return;
+    }
+    if(change==='shop'){
+      selectedShopRef.current='';
+      setSelectedShop('');
+      setDraft(null);setReceipt(null);setLookup(null);
+      setNotice({kind:'warning',message:'店铺授权已失效：已清空草稿、回执与本地选择',trace:null});
+    }
+  },[invalidateSession]);
+
+  const refreshContext=useCallback(async(base:R5SessionInfo,mode:'auto'|'manual'):Promise<R5Context|null>=>{
+    const seq=++contextSeq.current;
+    if(mode==='manual') setContextState('loading');
+    try{
+      const next=await api.context();
+      if(seq!==contextSeq.current) return null;
+      if(next.principal.principal_id!==base.principal_id||next.principal.organization_id!==base.organization_id){
+        invalidateSession('会话身份与上下文不一致，请重新登录');
+        return null;
+      }
+      applyContext(next);
+      setContextState('idle');
+      return next;
+    }catch(error){
+      if(seq!==contextSeq.current) return null;
+      if(error instanceof R5ApiError&&error.status===401){
+        invalidateSession('会话已失效，请重新登录');
+        return null;
+      }
+      if(error instanceof R5ApiError&&error.status===403){
+        invalidateSession('当前身份无操作权限，已清空本地状态');
+        return null;
+      }
+      setContextState('error');
+      setNotice(error instanceof R5ApiError
+        ?{kind:'error',message:errorMessage(error.code),trace:error.traceId}
+        :{kind:'error',message:errorMessage('INVALID_RESPONSE'),trace:null});
+      return null;
+    }
+  },[api,applyContext,invalidateSession]);
+
+  const acceptSession=useCallback((value:R5SessionInfo)=>{
+    setSession(value);
+    setSessionState('active');
+    setContextState('loading');
+    void refreshContext(value,'auto');
+  },[refreshContext]);
+
+  useEffect(()=>{
+    let cancelled=false;
+    if(!origin){
+      setSessionState('anon');
+      setNotice({kind:'error',message:'API 未配置：无法读取 /api/v5',trace:null});
+      return;
+    }
+    void (async()=>{
+      try{
+        const value=await sessionClient.session();
+        if(!cancelled) acceptSession(value);
+      }catch(error){
+        if(cancelled) return;
+        setSessionState('anon');
+        if(!(error instanceof R5SessionError&&error.status===401))
+          setNotice({kind:'error',message:errorMessage(error instanceof R5SessionError?error.code:'LOGIN_UNAVAILABLE'),trace:null});
+      }
+    })();
+    return ()=>{cancelled=true;};
+  },[origin,sessionClient,acceptSession]);
+
+  useEffect(()=>{
+    if(sessionState!=='active'||!session) return;
+    const base=session;
+    const run=()=>{if(document.hidden||!navigator.onLine)return;void refreshContext(base,'auto');};
+    const timer=window.setInterval(run,15000);
+    window.addEventListener('focus',run);
+    document.addEventListener('visibilitychange',run);
+    return ()=>{
+      window.clearInterval(timer);
+      window.removeEventListener('focus',run);
+      document.removeEventListener('visibilitychange',run);
+    };
+  },[session,sessionState,refreshContext]);
+
+  const identity=identityKey(context?.principal);
+  useEffect(()=>{
+    if(!identity||!selectedShop){setPending(null);return;}
+    let record:R5PendingRecord|null=null;
+    try{record=loadPending(sessionStorage,identity,selectedShop);}catch{record=null;}
+    setPending(record);
+  },[identity,selectedShop]);
+
+  const login=useCallback(async(loginValue:string,password:string)=>{
+    if(!origin||busy) return false;
+    setBusy(true);setNotice(null);
+    try{
+      const csrf=await sessionClient.csrf();
+      const value=await sessionClient.login(loginValue,password,csrf);
+      acceptSession(value);
+      return true;
+    }catch(error){
+      const code=error instanceof R5SessionError?error.code:'LOGIN_UNAVAILABLE';
+      setNotice({kind:'error',message:errorMessage(code),trace:null});
+      return false;
+    }finally{setBusy(false);}
+  },[origin,busy,sessionClient,acceptSession]);
+
+  const logout=useCallback(async()=>{
+    const base=sessionRef.current;
+    if(busy) return;
+    setBusy(true);
+    try{ if(base) await sessionClient.logout(base.csrf_token); }
+    catch{ /* local clear below always runs; server receipt is not required to clear */ }
+    finally{ resetLocal({kind:'status',message:'已退出；本地草稿、回执与未决记录已清空',trace:null}); }
+  },[busy,sessionClient,resetLocal]);
+
+  const chooseShop=useCallback((id:string)=>{
+    if(id===selectedShopRef.current) return;
+    selectedShopRef.current=id;
+    setSelectedShop(id);
+    setDraft(null);setReceipt(null);setLookup(null);setPending(null);
+    setNotice(null);
+  },[]);
+
+  const readBack=useCallback(async(draftId:string,requestKey:string|null)=>{
+    try{
+      const read=await api.draft(draftId);
+      setDraft(read.draft);
+      if(requestKey){
+        const result=await api.lookup(requestKey);
+        setLookup(result.lookup);
+      }
+    }catch(error){
+      if(error instanceof R5ApiError&&error.status===401){invalidateSession('会话已失效，请重新登录');return;}
+      if(error instanceof R5ApiError&&error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return;}
+      setNotice(error instanceof R5ApiError
+        ?{kind:'error',message:`已提交，但回读失败：${errorMessage(error.code)}`,trace:error.traceId}
+        :{kind:'error',message:'已提交，但回读失败',trace:null});
+    }
+  },[api,invalidateSession]);
+
+  const createDraft=useCallback(async(form:R5DraftForm)=>{
+    const base=sessionRef.current,contextNow=contextRef.current,shop=selectedShopRef.current;
+    if(!base||!contextNow||!shop||draftBusy) return {ok:false};
+    const issue=validateDraftForm(form);
+    if(issue) return {ok:false,issue};
+    setDraftBusy(true);setNotice(null);
+    try{
+      const result=await api.createDraft(draftBodyFromForm(form,shop),base.csrf_token);
+      const created=result.draft;
+      if(created.principal_id!==contextNow.principal.principal_id||
+        created.organization_id!==contextNow.principal.organization_id||
+        created.shop_id!==selectedShopRef.current){
+        setDraft(null);setReceipt(null);setLookup(null);
+        setNotice({kind:'error',message:'草稿身份或店铺与当前上下文不一致，已清空',trace:result.trace_id});
+        return {ok:false};
+      }
+      setDraft(created);setReceipt(null);setLookup(null);
+      setNotice({kind:'status',message:'服务端已生成草稿；请人工确认或拒绝。',trace:null});
+      return {ok:true};
+    }catch(error){
+      if(error instanceof R5ApiError&&error.status===401){invalidateSession('会话已失效，请重新登录');return {ok:false};}
+      if(error instanceof R5ApiError&&error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return {ok:false};}
+      setNotice(error instanceof R5ApiError
+        ?{kind:'error',message:errorMessage(error.code),trace:error.traceId}
+        :{kind:'error',message:errorMessage('NETWORK_REJECTED'),trace:null});
+      return {ok:false};
+    }finally{setDraftBusy(false);}
+  },[api,draftBusy,invalidateSession]);
+
+  const decide=useCallback(async(decision:'confirm'|'reject',reason:string|null)=>{
+    const base=sessionRef.current,current=draft;
+    if(!base||!current||busy) return;
+    setBusy(true);setNotice(null);
+    try{
+      const freshContext=await api.context();
+      if(freshContext.principal.principal_id!==base.principal_id||
+        freshContext.principal.organization_id!==base.organization_id){
+        invalidateSession('会话身份与上下文不一致，请重新登录');
+        return;
+      }
+      applyContext(freshContext);
+      const fresh=await api.draft(current.draft_id);
+      setDraft(fresh.draft);
+      if(!draftReadyForDecision(fresh.draft,freshContext)){
+        setNotice({kind:'error',message:'草稿或权限已变化，请核对后重试',trace:null});
+        return;
+      }
+      const key=identityKey(freshContext.principal);
+      if(!key){invalidateSession('会话身份不可验证');return;}
+      const record:R5PendingRecord={
+        request_key:crypto.randomUUID(),draft_id:fresh.draft.draft_id,shop_id:fresh.draft.shop_id,
+        identity:key,decision,expected_facts_hash:fresh.draft.facts_hash,
+        expected_version:fresh.draft.plan_version,reason:reason??null,
+      };
+      if(!savePending(sessionStorage,key,record.shop_id,record)){
+        setNotice({kind:'error',message:'无法安全登记原请求键，未提交',trace:null});
+        return;
+      }
+      setPending(record);setReceipt(null);setLookup(null);
+      let response;
+      try{
+        response=await api.confirm(fresh.draft.draft_id,{
+          schema_version:'r5-action-draft-v1',
+          draft_id:fresh.draft.draft_id,
+          request_key:record.request_key,
+          expected_facts_hash:fresh.draft.facts_hash,
+          expected_version:fresh.draft.plan_version,
+          decision,
+          ...(reason?{reason}:{}),
+        },base.csrf_token);
+      }catch(error){
+        if(error instanceof R5ApiError&&error.outcome==='rejected'){
+          clearPending(sessionStorage,key,record.shop_id);setPending(null);
+          if(error.status===401){invalidateSession('会话已失效，请重新登录');return;}
+          if(error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return;}
+          await readBack(fresh.draft.draft_id,null);
+          setNotice({kind:'error',message:errorMessage(error.code),trace:error.traceId});
+          return;
+        }
+        setNotice({kind:'error',message:errorMessage('NETWORK_UNKNOWN'),trace:error instanceof R5ApiError?error.traceId:null});
+        return;
+      }
+      clearPending(sessionStorage,key,record.shop_id);setPending(null);
+      setReceipt(response.receipt);
+      await readBack(fresh.draft.draft_id,response.receipt.request_key);
+      setNotice({kind:'status',message:'已提交并由服务端回读草稿与回执。',trace:null});
+    }catch(error){
+      if(error instanceof R5ApiError&&error.status===401){invalidateSession('会话已失效，请重新登录');return;}
+      if(error instanceof R5ApiError&&error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return;}
+      setNotice(error instanceof R5ApiError
+        ?{kind:'error',message:errorMessage(error.code),trace:error.traceId}
+        :{kind:'error',message:errorMessage('INVALID_RESPONSE'),trace:null});
+    }finally{setBusy(false);}
+  },[api,busy,applyContext,invalidateSession,readBack]);
+
+  const lookupPending=useCallback(async()=>{
+    const base=sessionRef.current,record=pending;
+    if(!base||!record||busy) return;
+    setBusy(true);
+    try{
+      const result=await api.lookup(record.request_key);
+      setLookup(result.lookup);
+      if(result.lookup.status==='UNKNOWN'){
+        setNotice({kind:'status',message:'原操作仍为未知；未重复提交，请稍后再核对。',trace:null});
+        return;
+      }
+      clearPending(sessionStorage,record.identity,record.shop_id);setPending(null);
+      if(result.lookup.receipt){
+        setReceipt(result.lookup.receipt);
+        await readBack(result.lookup.receipt.draft_id,null);
+      }
+      setNotice({kind:'status',message:`原操作已核对：${result.lookup.status}`,trace:null});
+    }catch(error){
+      if(error instanceof R5ApiError&&error.status===401){invalidateSession('会话已失效，请重新登录');return;}
+      if(error instanceof R5ApiError&&error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return;}
+      setNotice(error instanceof R5ApiError
+        ?{kind:'error',message:errorMessage(error.code),trace:error.traceId}
+        :{kind:'error',message:errorMessage('INVALID_RESPONSE'),trace:null});
+    }finally{setBusy(false);}
+  },[api,pending,busy,invalidateSession,readBack]);
+
+  const reRead=useCallback(async()=>{
+    const current=draft;
+    if(!current||busy) return;
+    setBusy(true);
+    try{ await readBack(current.draft_id,receipt?.request_key??null); }
+    finally{setBusy(false);}
+  },[draft,receipt,busy,readBack]);
+
+  const clearDraft=useCallback(()=>{
+    setDraft(null);setReceipt(null);setLookup(null);
+    setNotice({kind:'status',message:'已清空本页草稿与回执；服务端草稿仍在 TTL 内，可重新创建。',trace:null});
+  },[]);
+
+  const refresh=useCallback(()=>{
+    const base=sessionRef.current;
+    if(!base||busy) return;
+    void refreshContext(base,'manual');
+  },[refreshContext,busy]);
+
+  if(route==='workspace'&&sessionState==='active'&&session){
+    return <R5Workspace
+      session={session} context={context} contextState={contextState}
+      selectedShop={selectedShop} onSelectShop={chooseShop}
+      draft={draft} draftBusy={draftBusy} receipt={receipt} lookup={lookup} pending={pending}
+      busy={busy} notice={notice}
+      onCreate={createDraft} onDecide={decide} onLookupPending={lookupPending}
+      onReRead={reRead} onClearDraft={clearDraft} onLogout={()=>void logout()} onRefresh={refresh}/>;
+  }
+  return <R5Home
+    origin={origin} session={session} sessionState={sessionState}
+    context={context} contextState={contextState} busy={busy} notice={notice}
+    onLogin={login} onLogout={()=>void logout()} onRefresh={refresh}/>;
+}
