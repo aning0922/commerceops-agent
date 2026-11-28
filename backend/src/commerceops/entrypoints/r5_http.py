@@ -4,17 +4,22 @@ Registered only when explicitly enabled; reuse the M3 web session cookie and the
 existing principal/role/shop grants. No business write in this module.
 """
 
+import json
 from collections.abc import Callable
 from typing import Any, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import APIRouter, FastAPI, Request
+from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
+from commerceops.application.r5 import actions as dto
 from commerceops.application.replenishment.contracts import WebActor, WebFailure
+from commerceops.application.v4_demo.contracts import Contract
 from commerceops.infrastructure.database import connect
+from commerceops.infrastructure.r5_actions import R5ActionsStore
 from commerceops.infrastructure.replenishment_repository import has_capability
 from commerceops.infrastructure.web_config import WebConfig
 from commerceops.infrastructure.web_sessions import (
@@ -40,6 +45,15 @@ STATUS = {
     "ORIGIN_DENIED": 403,
     "CSRF_INVALID": 403,
     "RESOURCE_NOT_FOUND": 404,
+    "DRAFT_EXPIRED": 410,
+    "DRAFT_ALREADY_DECIDED": 409,
+    "DRAFT_TAMPERED": 409,
+    "VERSION_CONFLICT": 409,
+    "STALE_SOURCE": 409,
+    "IDEMPOTENCY_CONFLICT": 409,
+    "CONCURRENT_CONFLICT": 409,
+    "OPEN_ITEM_CONFLICT": 409,
+    "INVALID_REQUEST": 422,
     "SERVICE_UNAVAILABLE": 503,
 }
 ROLES = ("operator", "approver")
@@ -123,12 +137,113 @@ def _context(config: WebConfig, actor: WebActor) -> JSONResponse:
         return failure("SERVICE_UNAVAILABLE")
 
 
-def _router(config: WebConfig) -> APIRouter:
+def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("DUPLICATE_JSON_KEY")
+        result[key] = value
+    return result
+
+
+async def _command(request: Request, model: type[Contract]) -> Any:
+    if (
+        request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        != "application/json"
+    ):
+        raise dto.ActionRejected("INVALID_REQUEST")
+    data = await request.body()
+    if len(data) > 65536:
+        raise dto.ActionRejected("INVALID_REQUEST")
+    try:
+        json.loads(
+            data,
+            object_pairs_hook=_unique,
+            parse_constant=lambda _: (_ for _ in ()).throw(ValueError()),
+        )
+        return model.model_validate_json(data)
+    except (ValueError, UnicodeError, RecursionError, ValidationError):
+        raise dto.ActionRejected("INVALID_REQUEST") from None
+
+
+def _identifier(value: str) -> UUID:
+    try:
+        return UUID(value)
+    except ValueError:
+        raise dto.ActionRejected("RESOURCE_NOT_FOUND") from None
+
+
+def _rejected(fn: Callable[[], JSONResponse]) -> JSONResponse:
+    try:
+        return fn()
+    except dto.ActionRejected as error:
+        return failure(error.code)
+    except WebFailure as error:
+        return failure(error.code)
+    except (psycopg.Error, OSError, ValueError):
+        return failure("SERVICE_UNAVAILABLE")
+
+
+def _router(config: WebConfig, store: R5ActionsStore) -> APIRouter:
     router = APIRouter(prefix="/api/v5/r5")
+
+    def actor(request: Request) -> WebActor:
+        return cast(WebActor, request.state.r5_actor)
 
     @router.get("/actions/context")
     def context(request: Request) -> JSONResponse:
-        return _context(config, cast(WebActor, request.state.r5_actor))
+        return _context(config, actor(request))
+
+    @router.post("/actions/drafts")
+    async def create_draft(request: Request) -> JSONResponse:
+        try:
+            command = await _command(request, dto.CreateDraftRequest)
+        except dto.ActionRejected as error:
+            return failure(error.code)
+        return _rejected(
+            lambda: ok(
+                {"draft": store.create_draft(actor(request), command).model_dump(mode="json")}
+            )
+        )
+
+    @router.get("/actions/drafts/{draft_id}")
+    def read_draft(request: Request, draft_id: str) -> JSONResponse:
+        return _rejected(
+            lambda: ok(
+                {
+                    "draft": store.draft(actor(request), _identifier(draft_id)).model_dump(
+                        mode="json"
+                    )
+                }
+            )
+        )
+
+    @router.post("/actions/drafts/{draft_id}/confirm")
+    async def confirm(request: Request, draft_id: str) -> JSONResponse:
+        try:
+            command = await _command(request, dto.ConfirmRequest)
+        except dto.ActionRejected as error:
+            return failure(error.code)
+        if command.draft_id != _identifier(draft_id):
+            return failure("INVALID_REQUEST")
+        return _rejected(
+            lambda: ok({"receipt": store.confirm(actor(request), command).model_dump(mode="json")})
+        )
+
+    @router.get("/actions/confirmations/{request_key}")
+    def confirmation(request: Request, request_key: str) -> JSONResponse:
+        def lookup() -> JSONResponse:
+            value = store.lookup(actor(request), _identifier(request_key))
+            return ok(
+                {
+                    "status": value.status,
+                    "receipt": value.receipt.model_dump(mode="json")
+                    if value.receipt is not None
+                    else None,
+                }
+            )
+
+        return _rejected(lookup)
 
     return router
 
@@ -182,6 +297,6 @@ def _boundary(config: WebConfig, sessions: SessionStore) -> Callable[..., Any]:
     return guarded
 
 
-def install_r5(app: FastAPI, config: WebConfig) -> None:
-    app.include_router(_router(config))
+def install_r5(app: FastAPI, config: WebConfig, store: R5ActionsStore | None = None) -> None:
+    app.include_router(_router(config, store or R5ActionsStore(config.database)))
     app.middleware("http")(_boundary(config, SessionStore(config)))
