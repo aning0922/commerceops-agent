@@ -42,6 +42,16 @@ export function samePrincipal(a:R5Principal|null|undefined,b:R5Principal|null|un
   return !!a&&!!b&&identityKey(a)===identityKey(b);
 }
 
+export type R5ScopeSnapshot={principal:R5Principal;shop:string};
+export type R5ScopeNow={principal:R5Principal|null;shop:string|null;context:R5Context|null};
+
+/** A confirm/readback result may repaint the UI only while the session principal (including
+ *  auth_version), the selected shop and that shop's operator grant are all unchanged. */
+export function stillCurrentInScope(snapshot:R5ScopeSnapshot|null|undefined,current:R5ScopeNow):boolean{
+  return !!snapshot&&!!current.principal&&current.shop===snapshot.shop&&
+    samePrincipal(snapshot.principal,current.principal)&&hasOperator(current.context,snapshot.shop);
+}
+
 export function operatorShops(context:R5Context|null):R5ShopGrant[]{
   return context?context.shops.filter(shop=>shop.role==='operator'):[];
 }

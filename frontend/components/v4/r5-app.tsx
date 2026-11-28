@@ -4,7 +4,7 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {R5ApiError,R5Client} from '../../lib/r5-client';
 import {R5SessionClient,R5SessionError} from '../../lib/r5-session';
 import {
-  draftBodyFromForm,draftReadyForDecision,errorMessage,hasOperator,identityKey,samePrincipal,scopeChange,validateDraftForm,
+  draftBodyFromForm,draftReadyForDecision,errorMessage,identityKey,samePrincipal,scopeChange,stillCurrentInScope,validateDraftForm,
 } from '../../lib/r5-state';
 import {
   clearAllPending,clearPending,loadPending,savePending,type R5PendingRecord,
@@ -248,10 +248,13 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     if(!base||!current||busy) return;
     const basePrincipal={principal_id:base.principal_id,organization_id:base.organization_id,auth_version:base.auth_version};
     // Late responses (after expiry, revocation or logout) must never repaint the new scope.
-    const stillCurrent=()=>!!sessionRef.current&&
-      samePrincipal({principal_id:sessionRef.current.principal_id,
-        organization_id:sessionRef.current.organization_id,auth_version:sessionRef.current.auth_version},basePrincipal)&&
-      selectedShopRef.current===shopAtStart&&hasOperator(contextRef.current,shopAtStart);
+    const stillCurrent=()=>stillCurrentInScope({principal:basePrincipal,shop:shopAtStart},{
+      principal:sessionRef.current
+        ?{principal_id:sessionRef.current.principal_id,organization_id:sessionRef.current.organization_id,auth_version:sessionRef.current.auth_version}
+        :null,
+      shop:selectedShopRef.current,
+      context:contextRef.current,
+    });
     setBusy(true);setNotice(null);
     try{
       const freshContext=await api.context();

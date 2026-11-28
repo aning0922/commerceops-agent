@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  draftBodyFromForm,draftReadyForDecision,errorMessage,hasOperator,identityKey,operatorShops,samePrincipal,scopeChange,validateDraftForm,
+  draftBodyFromForm,draftReadyForDecision,errorMessage,hasOperator,identityKey,operatorShops,samePrincipal,scopeChange,stillCurrentInScope,validateDraftForm,
 } from '../lib/r5-state.ts';
 
 const principal={principal_id:'11111111-1111-4111-8111-111111111111',organization_id:'22222222-2222-4222-8222-222222222222',auth_version:3};
@@ -47,6 +47,21 @@ test('identity fingerprint covers principal, organization and auth_version',()=>
   assert.equal(identityKey(null),null);
   assert.equal(identityKey(principal),`${principal.principal_id}|${principal.organization_id}|3`);
   assert.notEqual(identityKey(principal),identityKey({...principal,auth_version:4}));
+});
+
+test('stillCurrentInScope rejects a changed session, shop or operator grant',()=>{
+  const snapshot={principal,shop:context.shops[0].shop_id};
+  const current=(overrides={})=>({
+    principal,shop:context.shops[0].shop_id,context,...overrides,
+  });
+  assert.equal(stillCurrentInScope(snapshot,current()),true);
+  assert.equal(stillCurrentInScope(snapshot,current({principal:null})),false);
+  assert.equal(stillCurrentInScope(snapshot,current({principal:{...principal,auth_version:4}})),false);
+  assert.equal(stillCurrentInScope(snapshot,current({principal:{...principal,principal_id:'66666666-6666-4666-8666-666666666666'}})),false);
+  assert.equal(stillCurrentInScope(snapshot,current({shop:context.shops[1].shop_id})),false);
+  assert.equal(stillCurrentInScope(snapshot,current({shop:null})),false);
+  assert.equal(stillCurrentInScope(snapshot,current({context:{...context,shops:context.shops.filter(shop=>shop.role!=='operator')}})),false);
+  assert.equal(stillCurrentInScope(null,current()),false);
 });
 
 test('samePrincipal rejects changed principal, organization or auth_version',()=>{
