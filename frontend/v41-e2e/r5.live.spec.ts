@@ -21,6 +21,7 @@ const control=env('R5_CONTROL_ORIGIN');
 const controlToken=env('R5_CONTROL_TOKEN');
 const loginName=(index:number)=>env(`R5_LOGIN_${index}`);
 const loginPassword=(index:number)=>env(`R5_PASSWORD_${index}`);
+const principalId=(index:number)=>env(`R5_PRINCIPAL_${index}`);
 const demoLogin=env('R5_DEMO_LOGIN');
 const demoPassword=env('R5_DEMO_PASSWORD');
 const shopA=env('R5_SHOP_A');
@@ -127,6 +128,16 @@ function r5Keys(page:Page):Promise<string[]>{
       if(key&&key.startsWith('commerceops-r5-pending:')) keys.push(key);
     }
     return keys;
+  });
+}
+
+function pendingKey(page:Page):Promise<string>{
+  return page.evaluate(()=>{
+    for(let index=0;index<sessionStorage.length;index++){
+      const key=sessionStorage.key(index);
+      if(key&&key.startsWith('commerceops-r5-pending:')) return JSON.parse(sessionStorage.getItem(key)!).request_key as string;
+    }
+    throw new Error('NO_PENDING_KEY');
   });
 }
 
@@ -292,13 +303,7 @@ test('A5-G2: aborted confirm stays unknown and only read-only lookup is used',as
   expect(posts).toBe(1);
   await page.unroute('**/api/v5/r5/**',handler);
 
-  const lookupKey=await page.evaluate(()=>{
-    for(let index=0;index<sessionStorage.length;index++){
-      const key=sessionStorage.key(index);
-      if(key&&key.startsWith('commerceops-r5-pending:')) return JSON.parse(sessionStorage.getItem(key)!).request_key as string;
-    }
-    throw new Error('NO_PENDING_KEY');
-  });
+  const lookupKey=await pendingKey(page);
   const lookup=waitGet(page,`/api/v5/r5/actions/confirmations/${lookupKey}`);
   await page.getByRole('button',{name:'核对原操作'}).click();
   const response=await lookup;
@@ -387,4 +392,89 @@ test('A5-G2: shop switch, logout and revocation clear sensitive state',async({pa
 
   await controlCall(request,'enable-grant',{shop_id:shopA});
   save('g2-cleanup',{first_draft:firstDraft.draft_id,second_draft:secondDraft.draft_id,third_draft:thirdDraft.draft_id,screenshots:shots});
+});
+
+
+test('A5-G2: session expiry keeps identity-scoped pending for read-only lookup',async({page,request})=>{
+  await login(page,loginName(6),loginPassword(6));
+  await openWorkspace(page);
+  await chooseShop(page,shopA);
+  const created=await sampleDraft(page);
+  const draft=created.draft as Json;
+  const abortConfirm=(route:any)=>{
+    const url=new URL(route.request().url());
+    if(url.pathname===`/api/v5/r5/actions/drafts/${draft.draft_id}/confirm`) return route.abort('failed');
+    return route.continue();
+  };
+  await page.route('**/api/v5/r5/**',abortConfirm);
+  await page.getByRole('button',{name:'确认生成内部任务'}).click();
+  await page.getByRole('dialog',{name:'确认生成内部任务'}).getByRole('button',{name:'确认',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'未决的原确认',exact:true})).toBeVisible();
+  const key=await pendingKey(page);
+  expect((await r5Keys(page)).length).toBe(1);
+  await page.unroute('**/api/v5/r5/**',abortConfirm);
+
+  await controlCall(request,'revoke-session',{principal_id:principalId(6)});
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByLabel('账号')).toBeVisible();
+  await expect(page.getByText(draft.draft_id,{exact:true})).not.toBeVisible();
+  // Session loss clears the visible scope but preserves the identity-scoped original key.
+  expect((await r5Keys(page)).length).toBe(1);
+
+  await login(page,loginName(6),loginPassword(6));
+  await openWorkspace(page);
+  await chooseShop(page,shopA);
+  await expect(page.getByRole('heading',{name:'未决的原确认',exact:true})).toBeVisible();
+  const lookup=waitGet(page,`/api/v5/r5/actions/confirmations/${key}`);
+  await page.getByRole('button',{name:'核对原操作'}).click();
+  const response=await lookup;
+  expect(response.status()).toBe(200);
+  const body=await response.json() as Json;
+  expect(body.status).toBe('UNKNOWN');
+  await expect(page.getByText('原操作仍为未知；未重复提交，请稍后再核对。')).toBeVisible();
+  expect((await r5Keys(page)).length).toBe(1);
+  save('g2-session-expiry',{draft_id:draft.draft_id,request_key:key,lookup:body.status,pending_keys:1});
+});
+
+test('A5-G2: a late confirm response after session loss is not painted; original key reconciles',async({page,request})=>{
+  await login(page,loginName(7),loginPassword(7));
+  await openWorkspace(page);
+  await chooseShop(page,shopA);
+  const created=await sampleDraft(page);
+  const draft=created.draft as Json;
+  const confirmPath=`/api/v5/r5/actions/drafts/${draft.draft_id}/confirm`;
+  const delaySuccess=async(route:any)=>{
+    const url=new URL(route.request().url());
+    if(url.pathname!==confirmPath) return route.continue();
+    const response=await route.fetch(); // the server commits before the session is revoked
+    await controlCall(request,'revoke-session',{principal_id:principalId(7)});
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+    await page.getByLabel('账号').waitFor({state:'visible',timeout:10000}).catch(()=>{});
+    await new Promise(resolve=>setTimeout(resolve,300));
+    await route.fulfill({response});
+  };
+  await page.route('**/api/v5/r5/**',delaySuccess);
+  await page.getByRole('button',{name:'确认生成内部任务'}).click();
+  await page.getByRole('dialog',{name:'确认生成内部任务'}).getByRole('button',{name:'确认',exact:true}).click();
+  await expect(page.getByLabel('账号')).toBeVisible({timeout:15000});
+  const key=await pendingKey(page);
+  await expect(page.getByRole('region',{name:'内部任务回读'})).not.toBeVisible();
+  expect((await r5Keys(page)).length).toBe(1);
+  await page.unroute('**/api/v5/r5/**',delaySuccess);
+
+  await login(page,loginName(7),loginPassword(7));
+  await openWorkspace(page);
+  await chooseShop(page,shopA);
+  await expect(page.getByRole('heading',{name:'未决的原确认',exact:true})).toBeVisible();
+  const lookup=waitGet(page,`/api/v5/r5/actions/confirmations/${key}`);
+  await page.getByRole('button',{name:'核对原操作'}).click();
+  const response=await lookup;
+  expect(response.status()).toBe(200);
+  const body=await response.json() as Json;
+  expect(body.status).toBe('CONFIRMED');
+  const receipt=body.receipt as Json;
+  await expect(page.getByRole('heading',{name:'内部任务回读',exact:true})).toBeVisible();
+  await expect(page.getByText(receipt.task_id,{exact:true})).toBeVisible();
+  expect((await r5Keys(page)).length).toBe(0);
+  save('g2-late-confirm',{draft_id:draft.draft_id,request_key:key,lookup:body.status,receipt});
 });

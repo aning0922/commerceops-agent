@@ -4,7 +4,7 @@ import {useCallback,useEffect,useRef,useState} from 'react';
 import {R5ApiError,R5Client} from '../../lib/r5-client';
 import {R5SessionClient,R5SessionError} from '../../lib/r5-session';
 import {
-  draftBodyFromForm,draftReadyForDecision,errorMessage,identityKey,scopeChange,validateDraftForm,
+  draftBodyFromForm,draftReadyForDecision,errorMessage,hasOperator,identityKey,samePrincipal,scopeChange,validateDraftForm,
 } from '../../lib/r5-state';
 import {
   clearAllPending,clearPending,loadPending,savePending,type R5PendingRecord,
@@ -38,9 +38,11 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
   const sessionRef=useRef<R5SessionInfo|null>(null);
   sessionRef.current=session;
 
-  const resetLocal=useCallback((message:R5Notice|null)=>{
+  const resetLocal=useCallback((message:R5Notice|null,clearPendingRecords=true)=>{
     contextSeq.current++;
-    try{clearAllPending(sessionStorage);}catch{/* storage unavailable: nothing persisted */}
+    if(clearPendingRecords){
+      try{clearAllPending(sessionStorage);}catch{/* storage unavailable: nothing persisted */}
+    }
     contextRef.current=null;selectedShopRef.current='';
     setSession(null);setSessionState('anon');setContext(null);setContextState('idle');
     setDraft(null);setReceipt(null);setLookup(null);setPending(null);
@@ -48,8 +50,10 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     setNotice(message);
   },[]);
 
+  // Session expiry/revocation clears the visible scope but keeps identity-scoped pending keys so the
+  // original request key can still be reconciled read-only after re-login. Logout clears everything.
   const invalidateSession=useCallback((message:string)=>{
-    resetLocal({kind:'error',message,trace:null});
+    resetLocal({kind:'error',message,trace:null},false);
   },[resetLocal]);
 
   const applyContext=useCallback((next:R5Context)=>{
@@ -169,9 +173,15 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     const base=sessionRef.current;
     if(busy) return;
     setBusy(true);
-    try{ if(base) await sessionClient.logout(base.csrf_token); }
+    let confirmed=false;
+    try{ if(base){ await sessionClient.logout(base.csrf_token); confirmed=true; } }
     catch{ /* local clear below always runs; server receipt is not required to clear */ }
-    finally{ resetLocal({kind:'status',message:'已退出；本地草稿、回执与未决记录已清空',trace:null}); }
+    finally{
+      resetLocal({kind:confirmed?'status':'warning',
+        message:confirmed?'已退出；本地草稿、回执与未决记录已清空'
+          :'本地已清空；服务端会话未能确认终止，请稍后只读核对。',
+        trace:null},true);
+    }
   },[busy,sessionClient,resetLocal]);
 
   const chooseShop=useCallback((id:string)=>{
@@ -182,12 +192,15 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     setNotice(null);
   },[]);
 
-  const readBack=useCallback(async(draftId:string,requestKey:string|null)=>{
+  const readBack=useCallback(async(draftId:string,requestKey:string|null,expectedShop:string)=>{
+    const stillInScope=()=>!!sessionRef.current&&selectedShopRef.current===expectedShop;
     try{
       const read=await api.draft(draftId);
+      if(!stillInScope()||read.draft.shop_id!==expectedShop) return;
       setDraft(read.draft);
       if(requestKey){
         const result=await api.lookup(requestKey);
+        if(!stillInScope()) return;
         setLookup(result.lookup);
       }
     }catch(error){
@@ -208,8 +221,10 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     try{
       const result=await api.createDraft(draftBodyFromForm(form,shop),base.csrf_token);
       const created=result.draft;
-      if(created.principal_id!==contextNow.principal.principal_id||
-        created.organization_id!==contextNow.principal.organization_id||
+      const currentContext=contextRef.current;
+      if(!sessionRef.current||!currentContext||
+        created.principal_id!==currentContext.principal.principal_id||
+        created.organization_id!==currentContext.principal.organization_id||
         created.shop_id!==selectedShopRef.current){
         setDraft(null);setReceipt(null);setLookup(null);
         setNotice({kind:'error',message:'草稿身份或店铺与当前上下文不一致，已清空',trace:result.trace_id});
@@ -229,18 +244,26 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
   },[api,draftBusy,invalidateSession]);
 
   const decide=useCallback(async(decision:'confirm'|'reject',reason:string|null)=>{
-    const base=sessionRef.current,current=draft;
+    const base=sessionRef.current,current=draft,shopAtStart=selectedShopRef.current;
     if(!base||!current||busy) return;
+    const basePrincipal={principal_id:base.principal_id,organization_id:base.organization_id,auth_version:base.auth_version};
+    // Late responses (after expiry, revocation or logout) must never repaint the new scope.
+    const stillCurrent=()=>!!sessionRef.current&&
+      samePrincipal({principal_id:sessionRef.current.principal_id,
+        organization_id:sessionRef.current.organization_id,auth_version:sessionRef.current.auth_version},basePrincipal)&&
+      selectedShopRef.current===shopAtStart&&hasOperator(contextRef.current,shopAtStart);
     setBusy(true);setNotice(null);
     try{
       const freshContext=await api.context();
-      if(freshContext.principal.principal_id!==base.principal_id||
-        freshContext.principal.organization_id!==base.organization_id){
+      if(!stillCurrent()) return;
+      if(!samePrincipal(freshContext.principal,basePrincipal)){
         invalidateSession('会话身份与上下文不一致，请重新登录');
         return;
       }
       applyContext(freshContext);
+      if(!stillCurrent()) return;
       const fresh=await api.draft(current.draft_id);
+      if(!stillCurrent()) return;
       setDraft(fresh.draft);
       if(!draftReadyForDecision(fresh.draft,freshContext)){
         setNotice({kind:'error',message:'草稿或权限已变化，请核对后重试',trace:null});
@@ -274,21 +297,29 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
           clearPending(sessionStorage,key,record.shop_id);setPending(null);
           if(error.status===401){invalidateSession('会话已失效，请重新登录');return;}
           if(error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return;}
+          if(!stillCurrent()) return;
           if(error.code==='DRAFT_EXPIRED') setBlockedDraft(current.draft_id);
-          await readBack(fresh.draft.draft_id,null);
+          await readBack(fresh.draft.draft_id,null,shopAtStart);
           setNotice({kind:'error',message:errorMessage(error.code),trace:error.traceId});
           return;
         }
         setNotice({kind:'error',message:errorMessage('NETWORK_UNKNOWN'),trace:error instanceof R5ApiError?error.traceId:null});
         return;
       }
+      if(!stillCurrent()){
+        // The server may already have committed; preserve the original key for a read-only lookup
+        // instead of painting the old shop's receipt into the new scope.
+        setNotice({kind:'warning',message:'身份或店铺已变化：本次确认结果未显示；原请求键已保留，请切回原店铺后只读核对。',trace:response.trace_id});
+        return;
+      }
       clearPending(sessionStorage,key,record.shop_id);setPending(null);
       setReceipt(response.receipt);
-      await readBack(fresh.draft.draft_id,response.receipt.request_key);
+      await readBack(fresh.draft.draft_id,response.receipt.request_key,shopAtStart);
       setNotice({kind:'status',message:'已提交并由服务端回读草稿与回执。',trace:null});
     }catch(error){
       if(error instanceof R5ApiError&&error.status===401){invalidateSession('会话已失效，请重新登录');return;}
       if(error instanceof R5ApiError&&error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return;}
+      if(!stillCurrent()) return;
       setNotice(error instanceof R5ApiError
         ?{kind:'error',message:errorMessage(error.code),trace:error.traceId}
         :{kind:'error',message:errorMessage('INVALID_RESPONSE'),trace:null});
@@ -298,9 +329,11 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
   const lookupPending=useCallback(async()=>{
     const base=sessionRef.current,record=pending;
     if(!base||!record||busy) return;
+    const stillInScope=()=>!!sessionRef.current&&selectedShopRef.current===record.shop_id;
     setBusy(true);
     try{
       const result=await api.lookup(record.request_key);
+      if(!stillInScope()) return;
       setLookup(result.lookup);
       if(result.lookup.status==='UNKNOWN'){
         setNotice({kind:'status',message:'原操作仍为未知；未重复提交，请稍后再核对。',trace:null});
@@ -309,7 +342,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
       clearPending(sessionStorage,record.identity,record.shop_id);setPending(null);
       if(result.lookup.receipt){
         setReceipt(result.lookup.receipt);
-        await readBack(result.lookup.receipt.draft_id,null);
+        await readBack(result.lookup.receipt.draft_id,null,record.shop_id);
       }
       setNotice({kind:'status',message:`原操作已核对：${result.lookup.status}`,trace:null});
     }catch(error){
@@ -322,10 +355,10 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
   },[api,pending,busy,invalidateSession,readBack]);
 
   const reRead=useCallback(async()=>{
-    const current=draft;
-    if(!current||busy) return;
+    const current=draft,shop=selectedShopRef.current;
+    if(!current||!shop||busy) return;
     setBusy(true);
-    try{ await readBack(current.draft_id,receipt?.request_key??null); }
+    try{ await readBack(current.draft_id,receipt?.request_key??null,shop); }
     finally{setBusy(false);}
   },[draft,receipt,busy,readBack]);
 

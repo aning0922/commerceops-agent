@@ -35,8 +35,9 @@ export function R5Home({origin,session,sessionState,context,contextState,busy,no
       <p>本页只消费 A4 <code>/api/v5</code> 与现有 Web 会话；页面不计算事实、不保存权威状态。
         所有业务卡、回执与状态均来自服务端。</p>
       <div className={styles.heroActions}>
-        <a className={`${styles.button} ${sessionState!=='active'||!shops.length?styles.disabledLink:''}`}
-          href="/r5/session" aria-disabled={sessionState!=='active'||!shops.length}>进入主会话 →</a>
+        {sessionState==='active'&&shops.length>0
+          ?<a className={styles.button} href="/r5/session">进入主会话 →</a>
+          :<span className={`${styles.button} ${styles.disabledLink}`} aria-disabled="true">进入主会话 →</span>}
         <a className={styles.secondary} href="/v4">查看 V4 演示</a>
       </div>
     </header>

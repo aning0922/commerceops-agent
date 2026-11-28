@@ -124,17 +124,18 @@ U-01/G5 独立窗口管辖，A5 不调用模型。因此“主会话”是**人�
 
 ## 5. 切店 / 退出 / 过期 / 撤权的清理路径
 
-统一清理函数（`lib/r5-state.ts` 纯函数，单测覆盖）：清空 `draft/receipt/selectedShop/error`，
-删除当前作用域的 `pending`（除非保留用于核对，见下）；**任何路径都不把旧草稿带入新身份/新店铺**。
+统一清理函数（`lib/r5-state.ts` 纯函数，单测覆盖）：清空 `draft/receipt/selectedShop/error`；
+`pending` 记录按“退出 vs 会话失效”区分处理（见下表）；**任何路径都不把旧草稿带入新身份/新店铺**。
 
 | 触发 | 检测 | 清理 |
 |---|---|---|
-| 切店（含清空选择） | 用户操作 | 清 `draft/receipt/selectedShop`；删除该作用域 `pending` 记录前先提示“原确认仍可用原键只读核对”，但 UI 不再提供提交入口 |
-| 退出 | 用户点退出 → `POST /api/v1/auth/logout`，成功或失败都本地清 | 清 `session/context/draft/receipt/selectedShop/error`，删除全部 R5 pending 键，回登录页 |
-| 会话过期 | 任意 `/api/v1` 或 `/api/v5` 返回 401（`SESSION_INVALID`），或 context 轮询 401 | 同上（会话门回到登录）；pending 保留原键记录但不提供提交入口，只允许只读核对 |
-| 撤权/换 auth_version | context 身份指纹变化（`principal_id/organization_id/auth_version`），或店铺 grants 不再含 `operator`，或 confirm 返回 403/404 | 清 `draft/receipt/selectedShop`；不静默提交；提示“当前身份或店铺无法验证” |
+| 切店（含清空选择） | 用户操作 | 清 `draft/receipt/selectedShop`；该店铺作用域的 `pending` 记录保留在存储中，UI 不再提供提交入口，只允许只读核对 |
+| 退出 | 用户点退出 → `POST /api/v1/auth/logout`（成功或失败都本地清） | 清 `session/context/draft/receipt/selectedShop/error`，**删除全部 R5 pending 键**，回登录页；服务端未确认终止时文案区分“本地已清空” |
+| 会话过期 | 任意 `/api/v1` 或 `/api/v5` 返回 401（`SESSION_INVALID`），或 context 轮询 401 | 清 `draft/receipt/selectedShop/session` 并回登录；**保留按身份作用域的 pending 记录**，重新登录同 `auth_version` 后可按原键只读核对 |
+| 撤权/换 auth_version | context 身份指纹变化（`principal_id/organization_id/auth_version`），或店铺 grants 不再含 `operator`，或 confirm 返回 403/404 | 清 `draft/receipt/selectedShop`；pending 记录保留（旧 `auth_version` 作用域，通常不再加载），不静默提交；提示“当前身份或店铺无法验证” |
 | 草稿过期 | confirm 返回 410 `DRAFT_EXPIRED` | 清 `receipt`，回读草稿（状态仍为 `draft`，仅过期），禁用确认/拒绝并显示固定文案 |
 | 未决确认 | 网络失败/5xx 后的 `pending` | 只提供“核对原操作”（`GET confirmations/{key}`）；UNKNOWN 保持未决，CONFIRMED/REJECTED 结算；从不自动重发 POST |
+| 迟到响应 | 确认/回读 await 后校验会话身份（含 `auth_version`）与 `selectedShopRef`；店铺选择在 busy 时禁用 | 身份或店铺已变化的迟到 200 不回填回执/草稿，保留原请求键供切回后只读核对 |
 
 跨标签/窗口：监听 `visibilitychange`/`focus` 重新校验 context；发现身份指纹或店铺授权变化即按上表清理。
 

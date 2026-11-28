@@ -36,6 +36,13 @@ export function identityKey(principal:R5Principal|null|undefined):string|null{
   return `${principal.principal_id}|${principal.organization_id}|${principal.auth_version}`;
 }
 
+/** Compare two principals including auth_version; used to discard late responses after a
+ *  session expiry, revocation or re-login. */
+export function samePrincipal(a:R5Principal|null|undefined,b:R5Principal|null|undefined):boolean{
+  return !!a&&!!b&&a.principal_id===b.principal_id&&a.organization_id===b.organization_id&&
+    a.auth_version===b.auth_version;
+}
+
 export function operatorShops(context:R5Context|null):R5ShopGrant[]{
   return context?context.shops.filter(shop=>shop.role==='operator'):[];
 }

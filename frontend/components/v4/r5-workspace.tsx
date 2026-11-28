@@ -87,7 +87,8 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
       </div>
       <div className={styles.row}>
         <label className={styles.inlineLabel} htmlFor="r5-shop">店铺（operator）</label>
-        <select id="r5-shop" value={selectedShop} onChange={(event)=>onSelectShop(event.target.value)}>
+        <select id="r5-shop" value={selectedShop} disabled={busy||draftBusy}
+          onChange={(event)=>onSelectShop(event.target.value)}>
           <option value="">选择店铺</option>
           {shops.map(shop=><option key={shop.shop_id} value={shop.shop_id}>{shop.shop_id} · {shop.currency}</option>)}
         </select>
@@ -128,8 +129,8 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
                   onChange={(event)=>update('reason',event.target.value)} required/>
               </Field>
               <div className={styles.formRow}>
-                <Field label="SKU 键" htmlFor="r5-sku" hint="shop/sku">
-                  <input id="r5-sku" value={form.sku_key} maxLength={96}
+                <Field label="SKU 键" htmlFor="r5-sku" hint="shop/sku（最长 97 字符）">
+                  <input id="r5-sku" value={form.sku_key} maxLength={97}
                     onChange={(event)=>update('sku_key',event.target.value)} required/>
                 </Field>
                 <Field label="库存池键" htmlFor="r5-pool">
@@ -188,7 +189,7 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
                 <KV label="SKU 键" mono>{draft.payload.item.sku_key}</KV>
                 <KV label="库存池" mono>{draft.payload.item.stock_pool_key}</KV>
                 <KV label="数量">{draft.payload.item.quantity}</KV>
-                <KV label="计划版本">{draft.plan_version}</KV>
+                <KV label="草稿计划版本">{draft.plan_version}</KV>
                 <KV label="草稿编号" mono>{draft.draft_id}</KV>
                 <KV label="事实摘要" mono>{draft.facts_hash}</KV>
                 <KV label="载荷摘要" mono>{draft.payload_digest}</KV>
@@ -212,6 +213,7 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
                 </>}
                 {!ready&&!receipt&&!blocked&&<p className={styles.muted}>草稿当前不可确认（状态、身份或店铺授权不满足）。</p>}
                 {blocked&&<p role="status" className={styles.muted}>服务端已判定该草稿过期，确认/拒绝已停止；请重新创建草稿。</p>}
+                <p className={styles.hint}>确认后生成的计划版本由服务端在回执链中决定；本页不自行升级或改写草稿版本。</p>
                 <button className={styles.secondary} type="button" disabled={busy} onClick={onClearDraft}>清空本次会话</button>
               </div>
             </article>

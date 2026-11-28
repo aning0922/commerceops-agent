@@ -54,7 +54,7 @@ function draft(value:unknown):value is R5Draft{
   return uuid(value.draft_id)&&uuid(value.organization_id)&&uuid(value.shop_id)&&uuid(value.principal_id)&&
     value.kind==='internal_task'&&text(value.title,1,200)&&text(value.reason,1,1000)&&
     digest(value.facts_hash)&&int(value.plan_version,1,Number.MAX_SAFE_INTEGER)&&
-    value.payload.schema_version==='r5-action-draft-v1'&&text(item.sku_key,1,96)&&
+    value.payload.schema_version==='r5-action-draft-v1'&&text(item.sku_key,1,97)&&
     text(item.stock_pool_key,1,256)&&int(item.quantity,1,100000)&&
     digest(value.payload_digest)&&Array.isArray(value.source_refs)&&value.source_refs.every(sourceRef)&&
     typeof value.demo_tenant==='boolean'&&typeof value.status==='string'&&STATUSES.includes(value.status)&&

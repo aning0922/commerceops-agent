@@ -75,6 +75,14 @@ test('draft and receipt responses are fully validated before display',async(t)=>
   stubFetch(t,async()=>json(envelope({draft:{...draft,payload:{...draft.payload,item:{...draft.payload.item,quantity:0}}}})));
   await assert.rejects(()=>client.draft(draft.draft_id),(error)=>error instanceof R5ApiError&&error.code==='INVALID_RESPONSE');
 
+  // SkuKey contract maximum is 97 characters (32 + '/' + 64).
+  const maxSku=`${'a'.repeat(32)}/${'b'.repeat(64)}`;
+  stubFetch(t,async()=>json(envelope({draft:{...draft,payload:{...draft.payload,item:{...draft.payload.item,sku_key:maxSku}}}})));
+  const boundary=await client.draft(draft.draft_id);
+  assert.equal(boundary.draft.payload.item.sku_key.length,97);
+  stubFetch(t,async()=>json(envelope({draft:{...draft,payload:{...draft.payload,item:{...draft.payload.item,sku_key:`${maxSku}c`}}}})));
+  await assert.rejects(()=>client.draft(draft.draft_id),(error)=>error instanceof R5ApiError&&error.code==='INVALID_RESPONSE');
+
   stubFetch(t,async()=>json(envelope({receipt:{...receipt,item_id:null}})));
   await assert.rejects(
     ()=>client.confirm(draft.draft_id,{schema_version:'r5-action-draft-v1',draft_id:draft.draft_id,request_key:receipt.request_key,expected_facts_hash:draft.facts_hash,expected_version:1,decision:'confirm'},'csrf'),

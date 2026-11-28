@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  draftBodyFromForm,draftReadyForDecision,errorMessage,hasOperator,identityKey,operatorShops,scopeChange,validateDraftForm,
+  draftBodyFromForm,draftReadyForDecision,errorMessage,hasOperator,identityKey,operatorShops,samePrincipal,scopeChange,validateDraftForm,
 } from '../lib/r5-state.ts';
 
 const principal={principal_id:'11111111-1111-4111-8111-111111111111',organization_id:'22222222-2222-4222-8222-222222222222',auth_version:3};
@@ -47,6 +47,15 @@ test('identity fingerprint covers principal, organization and auth_version',()=>
   assert.equal(identityKey(null),null);
   assert.equal(identityKey(principal),`${principal.principal_id}|${principal.organization_id}|3`);
   assert.notEqual(identityKey(principal),identityKey({...principal,auth_version:4}));
+});
+
+test('samePrincipal rejects changed principal, organization or auth_version',()=>{
+  assert.equal(samePrincipal(principal,{...principal}),true);
+  assert.equal(samePrincipal(principal,{...principal,principal_id:'66666666-6666-4666-8666-666666666666'}),false);
+  assert.equal(samePrincipal(principal,{...principal,organization_id:'77777777-7777-4777-8777-777777777777'}),false);
+  assert.equal(samePrincipal(principal,{...principal,auth_version:4}),false);
+  assert.equal(samePrincipal(principal,null),false);
+  assert.equal(samePrincipal(undefined,principal),false);
 });
 
 test('operator shops come only from server grants',()=>{
