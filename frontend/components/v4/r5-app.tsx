@@ -154,6 +154,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     try{
       const csrf=await sessionClient.csrf();
       const value=await sessionClient.login(loginValue,password,csrf);
+      setNotice(null);
       acceptSession(value);
       return true;
     }catch(error){
@@ -290,7 +291,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
         ?{kind:'error',message:errorMessage(error.code),trace:error.traceId}
         :{kind:'error',message:errorMessage('INVALID_RESPONSE'),trace:null});
     }finally{setBusy(false);}
-  },[api,busy,applyContext,invalidateSession,readBack]);
+  },[api,busy,applyContext,invalidateSession,readBack,draft]);
 
   const lookupPending=useCallback(async()=>{
     const base=sessionRef.current,record=pending;

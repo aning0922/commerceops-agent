@@ -33,8 +33,8 @@ const isApi=(response:Response,path:string,method:string):boolean=>{
   const url=new URL(response.url());
   return url.origin===api&&url.pathname===path&&response.request().method()===method;
 };
-const waitPost=(page:Page,path:string)=>page.waitForResponse(response=>isApi(response,path,'POST'));
-const waitGet=(page:Page,path:string)=>page.waitForResponse(response=>isApi(response,path,'GET'));
+const waitPost=(page:Page,path:string)=>page.waitForResponse(response=>isApi(response,path,'POST'),{timeout:20000});
+const waitGet=(page:Page,path:string)=>page.waitForResponse(response=>isApi(response,path,'GET'),{timeout:20000});
 
 async function controlCall(request:any,action:string,data:Json):Promise<Json>{
   const response=await request.post(`${control}/${action}`,{headers:{'x-control-token':controlToken},data});
@@ -101,13 +101,16 @@ async function confirmDraft(page:Page,draftId:string):Promise<{receipt:Json;read
   const anyLookup=page.waitForResponse(response=>{
     const url=new URL(response.url());
     return url.origin===api&&url.pathname.startsWith('/api/v5/r5/actions/confirmations/')&&response.request().method()==='GET';
-  });
+  },{timeout:20000});
   await page.getByRole('button',{name:'确认生成内部任务'}).click();
   const dialog=page.getByRole('dialog',{name:'确认生成内部任务'});
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button',{name:'确认',exact:true}).click();
   const response=await confirm;
-  expect(response.status()).toBe(200);
+  if(response.status()!==200){
+    const text=await page.evaluate(()=>document.body.innerText);
+    throw new Error(`CONFIRM_FAILED ${response.status()} ${(await response.text()).slice(0,400)} PAGE ${text.replace(/\s+/g,' ').slice(0,400)}`);
+  }
   const body=await response.json() as Json;
   const receipt=body.receipt as Json;
   const read=await readback;
@@ -134,7 +137,7 @@ test('A5-G1: full chain with server-echoed card and readback at 1440/1280/390',a
   const observations:Json={};
   await login(page,loginName,loginPassword);
   await openWorkspace(page);
-  await expect(page.getByText('模型未启用')).toBeVisible();
+  await expect(page.getByRole('status').filter({hasText:'模型未启用'})).toBeVisible();
   await chooseShop(page,shopA);
   const created=await sampleDraft(page);
   const draft=created.draft as Json;
@@ -359,7 +362,8 @@ test('A5-G2: shop switch, logout and revocation clear sensitive state',async({pa
   const thirdDraft=(third.draft as Json);
   await page.setViewportSize({width:1440,height:900});
   await controlCall(request,'revoke-grant',{shop_id:shopA});
-  await page.getByRole('button',{name:'刷新上下文'}).click();
+  // Revalidate through the app's own focus listener instead of racing a disappearing button.
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect(page.getByLabel('账号')).toBeVisible();
   await expect(page.getByText(thirdDraft.draft_id,{exact:true})).not.toBeVisible();
   await expect(page.getByRole('heading',{name:'内部任务回读'})).not.toBeVisible();
