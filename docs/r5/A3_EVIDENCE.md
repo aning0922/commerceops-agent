@@ -303,3 +303,64 @@ G5 准备切片（`73964b7` 相对 `e42e0ce`）：`adapters/model_explanation/to
 1. G5 真实两次跨域调用与逐调用证据：窗口 2026-11-28T02:00–04:00Z 内且复核通过后执行；否则 NOT_RUN、不续窗。
 2. 窗口内执行需 `--grant` 与 `--pricing`；tokenizer 剖面超限即拒绝（不发请求）。
 3. `r5-a3-review` 对 `73964b7..a131644` 的增量复核待执行。
+
+---
+
+## 9. G5 第二窗口与 pricing 预检增量（受测 SHA `229c5b5`）
+
+**受测 SHA**：`229c5b5382555b613a77ed88740d48691f60fcd5`（tree `15eaf931f9fefe46aea9f21ab1d1e35be121adbd`，分支同上）
+**增量范围**：`a131644..229c5b5`（含证据提交 `39c4bdc`）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**授权**：U-01 第二窗口补充单（2026-11-28 北京时间签署）：窗口改为北京时间 2026-11-29
+10:00–12:00（UTC `2026-11-29T02:00–04:00Z`），预算/上限/工具/prompt 不变，新增 pricing 要求。
+§1–§8 绑定历史 SHA 的结果保持不变；本节为第二窗口准备证据。**G5 实际执行仍 NOT_RUN**。
+
+### 9.1 上一窗口结果（保留）
+
+2026-11-28 北京时间 10:02 定时任务实际运行，因缺少 pricing 返回 `NOT_RUN (pricing_required)`：
+0 次 provider 请求、USD 0、0 调用，未读 key；窗口已过期、不续窗（补充单 §3）。
+
+### 9.2 变更与验证
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| 窗口常量 | `U01_WINDOW_START/END = 2026-11-29T02:00/04:00Z`；grant 仍须精确匹配 | grant 窗口负例、预检窗口状态（NOT_OPEN/ACTIVE/EXPIRED 以新常量计） |
+| pricing 加载 | `load_pricing`：仅 `version/input_per_million/output_per_million`；version 必须 `ds-v41-peak-20261010`；两价格为有限正数（拒绝负值/0/NaN/Infinity/非数） | 参数化负例 + 正例（0.30/1.20） |
+| 预检含 pricing | `preflight(..., pricing_file)`：存在、常规、非符号链接、0600、schema、version、金额；缺 `--pricing` → `NOT_RUN/U01_PRICING_REQUIRED`；缺文件/非法 → `NOT_READY`，不得 READY | 缺失、符号链接、0644、多余字段、版本不符、负值、0、NaN、Infinity 全部负例 |
+| live 一致 | 窗口内先预检（含 pricing），再用同一 `load_pricing` 结果构造适配器（与 grant/ledger 同一纪律）；无 grant/key/pricing 均不发请求 | 脚本级负例；本包未发起任何真实请求 |
+
+### 9.3 增量 Gate（均绑定 229c5b5）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| pricing/预检 | `uv run --frozen python -m pytest tests/r5/agent/test_g5_preflight.py -m offline -q` | 0 | 22 passed | 0.28s |
+| R5 台账 | `… tests/r5/agent/test_g5_ledger.py -m offline -q` | 0 | 17 passed | 0.20s |
+| 端口/台账绑定 | `… tests/r5/agent/test_tool_calls_adapter.py -m offline -q` | 0 | 8 passed | 2.26s |
+| R4 | `… tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 9 passed | 0.21s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 151 passed / 8 deselected | 0.87s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.17s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4897 passed / **1 failed** / 784 deselected | 1328.65s（22:08；05:27:38→05:49:48Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1030 files / 658 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 0 | 2168 reviewed；blocking 0 | — |
+
+唯一失败仍为基线 tzdata；原始 EXIT=1 保留。
+
+### 9.4 改动（`229c5b5` 相对 `39c4bdc`，6 文件，229+/41−，全部白名单内）
+
+`adapters/model_explanation/tool_ledger.py`、`scripts/r5_agent_demo.py`、
+`tests/r5/agent/{g5_support.py,test_g5_preflight.py,test_tool_calls_adapter.py}`、
+`docs/r5/A3_DESIGN.md`。未改：M3 行为/既有测试、迁移、frontend/workflows/entrypoints/CI/锁、`deepseek.py`。
+
+### 9.5 资源与清理
+
+无新 PG/容器/卷/端口/网络；无真实模型/平台请求；未读取 key 内容（仅既有签名文件 stat 历史记录）；
+pricing 文件仅 stat（`~/.config/commerceops/r5-g5-pricing.json`，0600，103B），未在预检外读取；
+默认台账未创建。
+
+### 9.6 未解决项
+
+1. G5 真实两次跨域调用与逐调用证据：北京时间 2026-11-29 10:00–12:00（UTC 02:00–04:00Z）内、
+   增量复核通过后执行；否则 NOT_RUN、不续窗。
+2. 窗口内执行需按新窗口重新生成 `--grant`、提供 `--pricing`；“未完成即 NOT_RUN”。
+3. `r5-a3-review` 对 `a131644..229c5b5` 的增量复核待执行。
