@@ -10,9 +10,8 @@ export default async function Page({params}:{params:Promise<{path?:string[]}>}){
   const pathname=`/r5${path.length?`/${path.join('/')}`:''}`;
   const route=resolveR5Route(pathname);
   if(!route) notFound();
-  const origin=approvedApiOrigin(
-    process.env.COMMERCEOPS_API_ORIGIN,
-    process.env.COMMERCEOPS_WEB_TRANSPORT==='local_http',
-  );
+  const endpoint=process.env.COMMERCEOPS_API_ORIGIN;
+  const localHttp=process.env.COMMERCEOPS_WEB_TRANSPORT==='local_http';
+  const origin=approvedApiOrigin(endpoint,localHttp);
   return <R5App origin={origin} route={route.key}/>;
 }
