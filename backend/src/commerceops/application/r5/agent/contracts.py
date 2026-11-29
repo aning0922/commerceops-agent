@@ -442,6 +442,7 @@ class AgentOutcome:
     provenance_summary: tuple[ProvenanceEntry, ...] = ()
     evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"
     turn_id: int = 1
+    stop_reason: str | None = None
 
 
 class AgentResult(ResultPayload):
@@ -455,6 +456,7 @@ class AgentResult(ResultPayload):
     evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"  # type: ignore[assignment]
     traces: tuple[AgentTrace, ...] = Field(max_length=4)
     profit_results: tuple[ProfitResult, ...] = Field(default=(), max_length=4)
+    stop_reason: str | None = None
 
     @model_validator(mode="after")
     def agent_disclosure(self) -> Self:
@@ -494,6 +496,7 @@ class AgentResult(ResultPayload):
             provenance_summary=value.provenance_summary,
             budget=value.budget,
             evidence_mode=value.evidence_mode,
+            stop_reason=value.stop_reason,
         )
 
     def outcome(self) -> "Outcome":
