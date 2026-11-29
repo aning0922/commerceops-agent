@@ -454,3 +454,58 @@ A3 既有冻结证据文件。
 2. 第三窗口需新签 grant（新时间 + 新源码 SHA + `r5-agent-tool-v2`）后在窗口内发起 G5；
    未完成记 NOT_RUN、不续窗。
 3. `r5-a3-review` 对 `e86a1bc..6c47255` 的增量复核待执行。
+
+---
+
+## 11. G5 诊断修复第二轮（P1-01 + P2-01/02/03，受测 SHA `6644b67`）
+
+**受测 SHA**：`6644b6748c46e3480c7ebede5319bad7c23fd97e`（tree `e3492161132f92adfbf5780071510d943028eb88`，分支同上）
+**增量范围**：`dd07be3..6644b67`（3 个提交：`c399a2f`→`ab01d0e`→`6644b67`）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**依据**：`A3_REVIEW_DELTA_6c47255_2026-11-29.md`（P1×1 + P2×6；本批关闭 P1-01 与 P2-01/02/03）。
+
+### 11.1 修复
+
+| 项 | 修复 | 验证 |
+|---|---|---|
+| P1-01 回调异常吞并/改变控制流 | `on_choice` 调用包独立 `try/except Exception`：异常不改变 status/reason，也不静默——固定码 `CALLBACK_ERROR` 记录到新增 `AgentOutcome.observer_error`/`AgentResult.observer_error`（加法，默认 `None`），live 输出含 `observer_error` | `test_stop_reasons.py::test_callback_error_is_isolated_and_observable`：回调抛 `RuntimeError` 后除时间预算与 `observer_error` 外逐字段与无回调运行一致，`status=complete`、`stop_reason=None`、`observer_error=CALLBACK_ERROR` |
+| P2-01 回调暴露 context/question | `on_choice` 改为**单参** `on_choice(choice)`，只收已解析 `ToolRequest | Final`；demo capture 同步；§10.2 措辞由本节修正为实际一致（此前 `on_choice(context, choice)` 会传上下文） | 正常路径用例断言三次 parsed choice 与可见工具名；demo/design 同步 |
+| P2-02 防御分支无单测/漂移风险 | 新增静态漂移守卫 `test_stop_reason_drift_guard.py`：AST 解析 `loop.py` 的 `raise Stop` 点、`outcome(reason=…)` 终止点与 `MODEL_STOP_REASONS`/`MODEL_STOP_FALLBACK` 常量，断言原因码集合与登记表一致、防御集合恰为三条、每码出现在设计 §4.7、每个可达码被测试引用；新增未登记触发点即红 | 6 passed；设计 §4.7 改为逐码枚举 |
+| P2-03 `budget.tool_calls` 注入可达 | 设计 §4.7 与本节单列：合同默认每轮一次工具调用、上限 4，该码仅经注入 `TurnLimits(tool_calls=1)` 可达，属注入可达而非防御分支 | 守卫断言 `INJECTED_LIMIT_ONLY` 已登记且设计含说明 |
+
+**上限零放宽**：`TurnLimits`/`bounds`/`max_calls_per_turn`/`ROW_LIMIT`/`CONTRACT_LIMITS` 本批零改动；
+`AgentStatus` 词表未变；`MODEL_STATUS` 语义等价重构为 `MODEL_STOP_REASONS`（状态/原因映射不变）。
+
+### 11.2 Gate（均绑定 6644b67）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| P1-01 原因码单测 | `uv run --frozen python -m pytest tests/r5/agent/test_stop_reasons.py -m offline -q` | 0 | 36 passed | 0.30s |
+| P2-02 漂移守卫 | `… tests/r5/agent/test_stop_reason_drift_guard.py -m offline -q` | 0 | 6 passed | 0.10s |
+| 演示/脱敏 | `… tests/r5/agent/test_demo.py -m offline -q` | 0 | 4 passed | 0.26s |
+| 载荷兼容 | `… tests/r5/agent/test_payload_compat.py -m offline -q` | 0 | 5 passed | 0.18s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 195 passed / 8 deselected | 1.08s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.19s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4940 passed / **2 failed** / 784 deselected | 1079.93s（17:59；03:11:41→03:29:43Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1032 files / 660 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+**失败逐条**（与 §10.3 同源，均非本批引入）：
+1. 基线 tzdata（`test_midnight_fallback_…`），历史同现。
+2. `test_quality_gates::test_approved_actual_history_findings_are_exact_and_git_only`：
+   仓库全局历史中 A5 分支 `fea90c9`×3/`6a4f90f`×1（`frontend/**`）4 条 blocking；
+   非 A3 祖先、白名单外，A3 自有提交 blocking=0，交 S0/A5 处理。
+
+### 11.3 改动（dd07be3..6644b67，7 文件，全部白名单内）
+
+`agent/{loop,contracts}.py`、`scripts/r5_agent_demo.py`、
+`tests/r5/agent/{test_stop_reasons.py,test_payload_compat.py,test_stop_reason_drift_guard.py(新)}`、
+`docs/r5/A3_DESIGN.md`。未改：M3/迁移/frontend/workflows/entrypoints/CI/锁、`deepseek.py`、既有冻结证据。
+
+### 11.4 未解决项
+
+1. 第三窗口 G5 须新签 grant（新时间 + 新源码 SHA + `r5-agent-tool-v2`）后窗口内发起；
+   `6c47255` 与 `6644b67` 均未获验收前不得用于绑定。
+2. 仓库全局历史扫描的 A5 外部 4 条 blocking 仍待 S0/A5 处理（与 A3 无关）。
+3. `r5-a3-review` 对 `dd07be3..6644b67` 的第二轮增量复核待执行。
