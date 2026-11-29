@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
 import sys
 from datetime import UTC, datetime
@@ -23,8 +24,12 @@ from commerceops.adapters.model_explanation.tool_ledger import (
     load_pricing,
     preflight,
 )
-from commerceops.application.commerce.readonly_inquiry_contracts import ReadResult
-from commerceops.application.r5.agent.contracts import AgentResult, ProfitResult
+from commerceops.application.commerce.readonly_inquiry_contracts import Final, ReadResult
+from commerceops.application.r5.agent.contracts import (
+    AgentResult,
+    ProfitResult,
+    ToolRequest,
+)
 from commerceops.application.r5.agent.loop import CONTRACT_LIMITS, run_turn
 from commerceops.application.r5.agent.stub import OfflineStubChooser
 from pydantic import SecretStr
@@ -121,6 +126,34 @@ def run(scenario: str) -> dict[str, Any]:
     }
 
 
+def _sanitized_preview(value: Any, *, items: int = 20, text: int = 200) -> Any:
+    """脱敏预览：只保留前 20 项；字符串截断；绝不原样持久化完整结构。"""
+
+    if isinstance(value, dict):
+        return {
+            key: _sanitized_preview(item, items=items, text=text)
+            for key, item in list(value.items())[:items]
+        }
+    if isinstance(value, list):
+        return [_sanitized_preview(item, items=items, text=text) for item in value[:items]]
+    if isinstance(value, str):
+        return value[:text]
+    return value
+
+
+def _first_choice(choice: ToolRequest | Final) -> dict[str, Any]:
+    if isinstance(choice, ToolRequest):
+        payload = choice.call.args.model_dump(mode="json")
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return {
+            "kind": "tool_request",
+            "tool": choice.call.name,
+            "args_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
+            "args_preview": _sanitized_preview(payload),
+        }
+    return {"kind": "final"}
+
+
 def _emit(payload: dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
 
@@ -138,7 +171,9 @@ def _preflight(arguments: argparse.Namespace) -> int:
     try:
         grant = load_grant(arguments.grant)
         ledger = G5Ledger(arguments.ledger, grant)
-        report = preflight(grant, arguments.key_file, ledger, arguments.pricing)
+        report = preflight(
+            grant, arguments.key_file, ledger, arguments.pricing, now=datetime.now(UTC)
+        )
     except (U01ConfigMismatch, LedgerError) as exc:
         return _not_run("PREFLIGHT_FAILED", str(exc))
     _emit(
@@ -206,6 +241,13 @@ def _live(arguments: argparse.Namespace) -> int:
             "U01_NOT_EFFECTIVE" if isinstance(exc, U01NotEffective) else "PREFLIGHT_FAILED",
             "适配器构造被拒绝；未发起请求",
         )
+    first: dict[str, Any] | None = None
+
+    def capture(context: Any, choice: ToolRequest | Final) -> None:
+        nonlocal first
+        if first is None:
+            first = _first_choice(choice)
+
     outcome = asyncio.run(
         run_turn(
             context,
@@ -214,6 +256,7 @@ def _live(arguments: argparse.Namespace) -> int:
             registry,
             run_id=uuid5(NAMESPACE_URL, f"r5-g5-live/{grant.window_id}/{now.isoformat()}"),
             limits=CONTRACT_LIMITS,
+            on_choice=capture,
         )
     )
     result = AgentResult.from_agent_outcome(outcome)
@@ -222,6 +265,8 @@ def _live(arguments: argparse.Namespace) -> int:
             "mode": "live",
             "window_id": grant.window_id,
             "status": result.status,
+            "stop_reason": result.stop_reason,
+            "first_choice": first,
             "result": result.model_dump(mode="json"),
             "calls": [
                 {
