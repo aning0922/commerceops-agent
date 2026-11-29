@@ -84,16 +84,32 @@
    失败响应不携带 `results`/`evidence_refs`/`claims`，但保留已成功调用的轨迹。
 6. 轨迹 `AgentTrace`：`tool_call_id`、工具名、域、`args_hash`（参数规范 JSON 的 SHA-256）、
    `based_on`、`result_ref`（结果快照摘要）——第二次调用为何发生可核对。
-7. 每个终止点携带**精确原因码**（`AgentOutcome.stop_reason`，格式 `<status>.<site>`，一码一点不合并）：
-   `budget.model_calls`/`budget.tool_calls`/`budget.tool_repeat`/`budget.skus`/`budget.window_span`/
-   `budget.rows_exhausted`/`budget.tool_capacity`/`budget.rows_per_call`/`budget.rows_total`/
-   `budget.provider_denied`/`budget.loop_exhausted`；`timeout.*`、`access_denied.*`、
-   `tool_denied.registry`、`source_incomplete.result`、`insufficient_evidence.*`、`invalid_response.*`
-   各自独立。`AgentStatus` 词表不变。
-   `budget.loop_exhausted`/`invalid_response.choice_kind`/`invalid_response.result_report`
-   是防御性分支：在已验证 `TurnLimits`（model≥1）与 U-01 四工具集下不可达，保留以防未来放宽。
-8. 可选 `on_choice` 回调：收到**已解析**的 `ToolRequest | Final`（紧跟严格解析之后；不接触原始模型
-   文本或提示词），供 live 证据记录首轮选择。
+7. 每个终止点携带**精确原因码**（`AgentOutcome.stop_reason`，格式 `<status>.<site>`，一码一点不合并）。
+   `AgentStatus` 词表不变。已登记原因码全集（静态漂移守卫
+   `tests/r5/agent/test_stop_reason_drift_guard.py` 会解析 `loop.py` 源码并断言集合一致）：
+   - `timeout.before_operation`、`timeout.after_operation`、`timeout.model_port`、`timeout.exception`；
+   - `access_denied.identity`、`access_denied.model_port`；
+   - `budget.model_calls`、`budget.tool_calls`、`budget.tool_repeat`、`budget.skus`、
+     `budget.window_span`、`budget.rows_exhausted`、`budget.tool_capacity`、`budget.rows_per_call`、
+     `budget.rows_total`、`budget.provider_denied`、`budget.loop_exhausted`；
+   - `tool_denied.registry`、`source_incomplete.result`；
+   - `insufficient_evidence.no_products`、`insufficient_evidence.empty_refs`、
+     `insufficient_evidence.unknown_refs`；
+   - `invalid_response.parse`、`invalid_response.unexpected`、`invalid_response.model_port`、
+     `invalid_response.choice_kind`、`invalid_response.based_on`、`invalid_response.profit_period`、
+     `invalid_response.evidence_duplicate`、`invalid_response.claims_mismatch`、
+     `invalid_response.compare`、`invalid_response.fact_duplicate`、
+     `invalid_response.result_binding`、`invalid_response.result_skus`、
+     `invalid_response.result_windows`、`invalid_response.result_report`、
+     `invalid_response.result_profit_binding`。
+   防御性分支（在已验证 `TurnLimits`（model≥1）与 U-01 四工具集下不可达，保留以防未来放宽）：
+   `budget.loop_exhausted`、`invalid_response.choice_kind`、`invalid_response.result_report`。
+   注入可达说明（P2-03）：`budget.tool_calls` 在合同默认（每轮一次工具调用、`tool_calls=4`）下不可达，
+   单测通过注入 `TurnLimits(tool_calls=1)` 命中，属注入可达而非防御分支。
+8. 可选 `on_choice` 回调：**单参** `on_choice(choice)`，只收到**已解析**的 `ToolRequest | Final`
+   （紧跟严格解析之后；不传 context、原始模型文本或提示词）。回调异常被独立 `try/except` 隔离：
+   不改变 status/reason，也不静默——以固定码 `CALLBACK_ERROR` 记录到
+   `AgentOutcome.observer_error`/`AgentResult.observer_error`，供证据核对。
 
 G1 场景（离线 stub）：`commerce.read_inventory` →（`based_on=["c1"]`）`commerce.read_orders`。
 订单调用的 SKU 集合与 7 天窗口终点均取自库存结果（`sku_keys` 与 `as_of`），
@@ -192,7 +208,7 @@ output_per_million`；version 必须 `ds-v41-peak-20261010`；两价格为有限
 这与解释器的 `model_probe verify-config` 分开，是其补充而非替代；第二窗口补充单要求
 pricing 文件路径 `~/.config/commerceops/r5-g5-pricing.json`（600）。
 
-**live 入口**：live 输出新增 `stop_reason` 与脱敏 `first_choice`（kind、模型可见工具名、
+**live 入口**：live 输出新增 `stop_reason`、`observer_error` 与脱敏 `first_choice`（kind、模型可见工具名、
 args SHA-256、≤20 项 args 预览）；不持久化原始模型文本、系统提示或完整 args。
 `--live` 无 grant 或无 key-file → `NOT_RUN/U01_NOT_EFFECTIVE`（不读 key）；
 窗口外 → `NOT_RUN/U01_WINDOW_NOT_OPEN`（不构造 ledger、不读 key）；
@@ -235,7 +251,7 @@ U-01 第二窗口已签（2026-11-29T02:00–04:00Z，北京时间 11-29 10:00�
 | R4 工具集/版本 | `tests/r5/agent/test_model_tools.py`：4 个可见名映射、目录仅 4 项、内部/未列名拒绝、stub 仅说可见名、prompt 版本、第二轮 prompt 的 `results[*].name` 全为可见名且无内部名 |
 | R5 台账 | `tests/r5/agent/test_g5_ledger.py`：grant 字段核验、严格加载、0600 原子文件、60 次/单 stage/总额上限、未知 usage/cost 记 null 并停、无秘密；`test_tool_calls_adapter.py` 另证 live 缺台账/stub 台账即 `LEDGER_REQUIRED` |
 | R6 预检 | `tests/r5/agent/test_g5_preflight.py`：窗口状态、key 0600/非符号链接/属主/大小、pricing 存在/0600/三字段/固定版本/正有限价格（缺失与非法负例）、ledger 未触限、脚本 `--preflight` READY、`--live` 无 grant/缺口 pricing/窗口外/窗口内失败均不读 key 不发请求 |
-| A3-D1 原因码 | `tests/r5/agent/test_stop_reasons.py`：每个可达 Stop 触发点独立原因码单测（含全部 budget 触发点）；三条防御性分支书面标注不可达 |
+| A3-D1 原因码 | `tests/r5/agent/test_stop_reasons.py`：每个可达 Stop 触发点独立原因码单测（含全部 budget 触发点）；`test_stop_reason_drift_guard.py` 静态解析 `loop.py` 的 Stop/outcome/模型映射常量，集合与本文档一致，新触发点未登记即红；三条防御性分支书面标注且仅此三条 |
 | A3-D2 脱敏追踪 | `test_demo.py`：`first_choice` 仅 kind/可见工具名/args SHA-256/≤20 项预览；原始模型文本与内名不入输出；`on_choice` 只收到已解析 choice |
 | A3-D3 提示对齐 | `test_model_tools.py`：提示含 ≤30 天/≤100 SKU/调用上限原文；版本 v2；上限值零放宽 |
 | 利润口径 | `tests/r5/agent/test_profit_tool.py`：空 SKU 全店 600/3500、COMPLETE+头程 −130、SKU 过滤、跨店/时区/30 天/`date.max` 边界 |
