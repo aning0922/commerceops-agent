@@ -84,6 +84,16 @@
    失败响应不携带 `results`/`evidence_refs`/`claims`，但保留已成功调用的轨迹。
 6. 轨迹 `AgentTrace`：`tool_call_id`、工具名、域、`args_hash`（参数规范 JSON 的 SHA-256）、
    `based_on`、`result_ref`（结果快照摘要）——第二次调用为何发生可核对。
+7. 每个终止点携带**精确原因码**（`AgentOutcome.stop_reason`，格式 `<status>.<site>`，一码一点不合并）：
+   `budget.model_calls`/`budget.tool_calls`/`budget.tool_repeat`/`budget.skus`/`budget.window_span`/
+   `budget.rows_exhausted`/`budget.tool_capacity`/`budget.rows_per_call`/`budget.rows_total`/
+   `budget.provider_denied`/`budget.loop_exhausted`；`timeout.*`、`access_denied.*`、
+   `tool_denied.registry`、`source_incomplete.result`、`insufficient_evidence.*`、`invalid_response.*`
+   各自独立。`AgentStatus` 词表不变。
+   `budget.loop_exhausted`/`invalid_response.choice_kind`/`invalid_response.result_report`
+   是防御性分支：在已验证 `TurnLimits`（model≥1）与 U-01 四工具集下不可达，保留以防未来放宽。
+8. 可选 `on_choice` 回调：收到**已解析**的 `ToolRequest | Final`（紧跟严格解析之后；不接触原始模型
+   文本或提示词），供 live 证据记录首轮选择。
 
 G1 场景（离线 stub）：`commerce.read_inventory` →（`based_on=["c1"]`）`commerce.read_orders`。
 订单调用的 SKU 集合与 7 天窗口终点均取自库存结果（`sku_keys` 与 `as_of`），
@@ -108,7 +118,9 @@ P2-01 场景（同轮跨注册表）：`r5.read_profit`（shop-a 全店）→（
   `evidence_mode ∈ {offline_stub, actual_provider}`；状态词表与 M3 完全一致（测试断言相等），
   不新增 `success`/`done` 同义词。失败态不得携带结果/证据/陈述；`complete` 时
   `results ∪ profit_results` 必须与轨迹一一对应。
-- `AgentResult.outcome()` 显式抛错：A3 结果不得静默降级为 M3 询单 `Outcome`。
+- `AgentResult.stop_reason: str | None = None`（加法）：透传 `AgentOutcome.stop_reason`，
+  成功/澄清/不支持时为 `None`；`AgentResult.outcome()` 显式抛错：A3 结果不得静默降级为
+  M3 询单 `Outcome`。
 
 ## 6. 模型端口
 
@@ -128,7 +140,10 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
   provider 原生 `tool_calls` 字段被既有解析器拒绝，模型必须输出 JSON 信封。
 - 发送前经 `Admission.reserve`（同 M3 预算纪律）；请求体与既有解释器同形
   （固定模型、`thinking disabled`、`stream=false`、`json_object`、`max_tokens=800`）。
-- prompt 版本固定 `r5-agent-tool-v1`（U-01 主单 §3）；目录与结果摘要序列化限长 48 KB。
+- prompt 版本固定 `r5-agent-tool-v2`（G5 诊断批：提示词新增边界说明，必须换版本；
+  旧 `r5-agent-tool-v1` 的 grant 预期 mismatch，需第三窗口新签 grant）；目录与结果摘要序列化限长 48 KB。
+  系统提示显式声明（不放宽任何上限）：订单窗口跨度 ≤30 天、SKU 总数 ≤100、
+  单轮 ≤3 次模型决策、≤4 次工具调用、≤10000 扫描行、利润期间 ⊆ 上下文且 ≤30 天。
   每次 `choose` 的 `ModelReply`（request_id/usage/latency/cost/stop/error）保留在
   `adapter.replies`，供 G5 逐调用证据。
 - 适配器只接受 U-01 §2 的 4 个模型可见工具目录；其他目录（含内部 `reports.read`）构造即拒。
@@ -177,7 +192,9 @@ output_per_million`；version 必须 `ds-v41-peak-20261010`；两价格为有限
 这与解释器的 `model_probe verify-config` 分开，是其补充而非替代；第二窗口补充单要求
 pricing 文件路径 `~/.config/commerceops/r5-g5-pricing.json`（600）。
 
-**live 入口**：`--live` 无 grant 或无 key-file → `NOT_RUN/U01_NOT_EFFECTIVE`（不读 key）；
+**live 入口**：live 输出新增 `stop_reason` 与脱敏 `first_choice`（kind、模型可见工具名、
+args SHA-256、≤20 项 args 预览）；不持久化原始模型文本、系统提示或完整 args。
+`--live` 无 grant 或无 key-file → `NOT_RUN/U01_NOT_EFFECTIVE`（不读 key）；
 窗口外 → `NOT_RUN/U01_WINDOW_NOT_OPEN`（不构造 ledger、不读 key）；
 窗口内先预检（含 pricing），失败 → `NOT_RUN/PREFLIGHT_FAILED`；通过后才读取 key、
 加载 pricing、构造适配器并发起调用。本包不发起任何真实请求。
@@ -218,6 +235,9 @@ U-01 第二窗口已签（2026-11-29T02:00–04:00Z，北京时间 11-29 10:00�
 | R4 工具集/版本 | `tests/r5/agent/test_model_tools.py`：4 个可见名映射、目录仅 4 项、内部/未列名拒绝、stub 仅说可见名、prompt 版本、第二轮 prompt 的 `results[*].name` 全为可见名且无内部名 |
 | R5 台账 | `tests/r5/agent/test_g5_ledger.py`：grant 字段核验、严格加载、0600 原子文件、60 次/单 stage/总额上限、未知 usage/cost 记 null 并停、无秘密；`test_tool_calls_adapter.py` 另证 live 缺台账/stub 台账即 `LEDGER_REQUIRED` |
 | R6 预检 | `tests/r5/agent/test_g5_preflight.py`：窗口状态、key 0600/非符号链接/属主/大小、pricing 存在/0600/三字段/固定版本/正有限价格（缺失与非法负例）、ledger 未触限、脚本 `--preflight` READY、`--live` 无 grant/缺口 pricing/窗口外/窗口内失败均不读 key 不发请求 |
+| A3-D1 原因码 | `tests/r5/agent/test_stop_reasons.py`：每个可达 Stop 触发点独立原因码单测（含全部 budget 触发点）；三条防御性分支书面标注不可达 |
+| A3-D2 脱敏追踪 | `test_demo.py`：`first_choice` 仅 kind/可见工具名/args SHA-256/≤20 项预览；原始模型文本与内名不入输出；`on_choice` 只收到已解析 choice |
+| A3-D3 提示对齐 | `test_model_tools.py`：提示含 ≤30 天/≤100 SKU/调用上限原文；版本 v2；上限值零放宽 |
 | 利润口径 | `tests/r5/agent/test_profit_tool.py`：空 SKU 全店 600/3500、COMPLETE+头程 −130、SKU 过滤、跨店/时区/30 天/`date.max` 边界 |
 | A3-G6 | `pytest tests/r5 -m offline`、`pytest -m offline`、`ruff`、`mypy`、`scripts.check_docs` |
 | 安全边界 | `tests/r5/agent/test_access_guards.py`：逐次权限复核、撤权、未知 `based_on`、未注册工具、利润期间越界/超 30 天 |
