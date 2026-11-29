@@ -509,3 +509,61 @@ A3 既有冻结证据文件。
    `6c47255` 与 `6644b67` 均未获验收前不得用于绑定。
 2. 仓库全局历史扫描的 A5 外部 4 条 blocking 仍待 S0/A5 处理（与 A3 无关）。
 3. `r5-a3-review` 对 `dd07be3..6644b67` 的第二轮增量复核待执行。
+
+---
+
+## 12. 第三窗口常量最小提交（受测 SHA `adb7d97`）
+
+**受测 SHA**：`adb7d971ee055ed0919f8b018a6af080e93bac0f`（tree `25ad7bad3d0b0816906a71591c2cb812747642a5`，分支同上）
+**增量范围**：`6644b67..adb7d97`（1 个提交）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**背景**：第三窗口（北京时间 2026-11-30 10:00–12:00）获用户批准后，以 11-30 窗口生成的 grant
+预检报 `U01_WINDOW_MISMATCH`（代码常量仍为第二窗口 11-29）。本批只改窗口常量与受影响期望。
+
+### 12.1 变更
+
+- `tool_ledger.py`：`U01_WINDOW_START/END = 2026-11-30T02:00/04:00Z`（仅此两行；其他逻辑零改动，
+  grant 仍须精确匹配签名窗口，guard 设计保留）。
+- 测试 fixture：`test_g5_preflight.py` 的 INSIDE/AFTER、`test_tool_calls_adapter.py` 的窗口时刻
+  改为 11-30（BEFORE 仍为 11-28，早于新窗口；“历史窗口存档行为”按既有模式保留，未删用例）。
+- `A3_DESIGN`：窗口绑定与当前状态文案更新为第三窗口；prompt v2、原因码、上限、demo 逻辑零改动。
+
+### 12.2 预检原样输出（临时 fixture，`--preflight`，不读真实 key）
+
+```
+status: READY
+window: NOT_OPEN
+key_read: false
+actual_provider_requests: 0
+checks: grant/tools/prompt_version/ledger/ledger_path/key_file/key_permissions/
+        key_owner/key_size/pricing_file/pricing_permissions/pricing_schema 全部 ok=true
+exit: 0
+```
+
+`U01_WINDOW_MISMATCH` 已消失，预期状态为窗口未开（NOT_OPEN）。临时目录已删除；
+真实 key 未读取，真实 pricing 未读取（仅临时同名 schema 文件）。
+
+### 12.3 Gate（均绑定 adb7d97）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 195 passed / 8 deselected | 1.26s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 4.75s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4940 passed / **2 failed** / 784 deselected | 1115.75s（18:35；04:33:54→04:52:32Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1032 files / 660 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先、白名单外，A3 提交 blocking=0）。
+
+### 12.4 改动（6644b67..adb7d97，4 文件）
+
+`adapters/model_explanation/tool_ledger.py`、`tests/r5/agent/{test_g5_preflight,test_tool_calls_adapter}.py`、
+`docs/r5/A3_DESIGN.md`。未改：prompt v2/原因码/上限/demo/M3/frontend/workflows/entrypoints/CI/锁、`deepseek.py`。
+
+### 12.5 未解决项
+
+1. 第三窗口真实预检须由 S0 以签署 grant（绑定新 SHA + `r5-agent-tool-v2`）与真实 key/pricing 路径执行。
+2. A5 外部 4 条 blocking 待 S0/A5 处理（与 A3 无关）。
+3. `r5-a3-review` 对 `6644b67..adb7d97` 的增量复核待执行。
