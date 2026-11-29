@@ -58,6 +58,10 @@ SYSTEM_PROMPT = (
     '"claims":[{"kind":"fact","refs":["<evidence_id>"]}]}。'
     "金额与数量只能引用 evidence_id，不得自行给出权威数值；"
     "based_on 只能引用本次已返回结果的 tool_call_id。"
+    "边界（超过即 budget_exceeded，不会放宽）："
+    "订单窗口跨度不得超过 30 天；SKU 总数不得超过 100；"
+    "单轮最多 3 次模型决策、4 次工具调用、10000 扫描行；"
+    "利润期间必须在上下文期间内且跨度不超过 30 天。"
 )
 
 

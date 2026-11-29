@@ -5,7 +5,10 @@ import json
 from typing import Literal
 
 import pytest
-from commerceops.adapters.model_explanation.tool_calls import build_tool_messages
+from commerceops.adapters.model_explanation.tool_calls import (
+    SYSTEM_PROMPT,
+    build_tool_messages,
+)
 from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
 from commerceops.application.r5.agent.contracts import (
     MODEL_TOOL_MAP,
@@ -41,7 +44,7 @@ def _payload(name: str, args: dict[str, object]) -> str:
 
 
 def test_signed_tool_mapping_is_exact() -> None:
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v1"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v2"
     assert MODEL_TOOL_MAP == {
         "get_product_identity": "commerce.read_products",
         "get_orders_summary": "commerce.read_orders",
@@ -161,3 +164,15 @@ def test_model_prompt_receives_only_visible_tool_names() -> None:
     assert {row["name"] for row in data["results"]} <= set(MODEL_TOOL_NAMES)
     for name in INTERNAL_NAMES:
         assert name not in payload
+
+
+def test_system_prompt_states_contract_bounds() -> None:
+    """A3-D3：提示词显式声明边界，且不放宽任何合同上限。"""
+
+    assert "订单窗口跨度不得超过 30 天" in SYSTEM_PROMPT
+    assert "SKU 总数不得超过 100" in SYSTEM_PROMPT
+    assert "单轮最多 3 次模型决策、4 次工具调用、10000 扫描行" in SYSTEM_PROMPT
+    assert "利润期间必须在上下文期间内且跨度不超过 30 天" in SYSTEM_PROMPT
+    from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
+
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v2"

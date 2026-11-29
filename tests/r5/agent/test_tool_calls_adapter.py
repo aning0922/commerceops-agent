@@ -133,9 +133,10 @@ def _grant() -> U01Grant:
 def test_live_construction_requires_effective_u01_window() -> None:
     with pytest.raises(U01NotEffective):
         _adapter(_handler(CALL, []), offline_transport=None)
-    # 签单窗口之外的 grant（时间不符）在构造时即拒绝。
+    # 签单窗口之外的 grant（时钟在窗口前/后）在构造时即拒绝，与真实日期无关。
+    outside = lambda: datetime(2026, 11, 30, 12, 0, tzinfo=UTC)  # noqa: E731
     with pytest.raises(U01NotEffective):
-        _adapter(_handler(CALL, []), offline_transport=None, grant=_grant())
+        _adapter(_handler(CALL, []), offline_transport=None, grant=_grant(), clock=outside)
 
 
 def test_live_grant_expiry_mid_run_is_refused_before_network(tmp_path: Path) -> None:
