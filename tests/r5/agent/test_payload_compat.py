@@ -70,7 +70,11 @@ def test_agent_result_activates_extended_fields() -> None:
     result = support.result(support.run(OfflineStubChooser("cross_domain")))
     dumped = json.loads(result.model_dump_json())
 
-    assert set(dumped) == BASE_FIELDS | EXTENDED_FIELDS | {"profit_results", "stop_reason"}
+    assert set(dumped) == BASE_FIELDS | EXTENDED_FIELDS | {
+        "profit_results",
+        "stop_reason",
+        "observer_error",
+    }
     assert dumped["run_id"] == str(support.RUN_ID)
     assert dumped["turn_id"] == 1
     assert dumped["workflow_version"] == "r5-agent-v1"

@@ -271,7 +271,7 @@ def _run(
     limits: TurnLimits = CONTRACT_LIMITS,
     identity: AgentIdentityPort | None = None,
     clock: Callable[[], float] | None = None,
-    on_choice: Callable[[AgentContext, ToolRequest | object], None] | None = None,
+    on_choice: Callable[[ToolRequest | object], None] | None = None,
 ) -> AgentOutcome:
     kwargs: dict[str, Any] = {}
     if clock is not None:
@@ -614,7 +614,7 @@ def test_invalid_response_result_windows() -> None:
 def test_on_choice_receives_parsed_choices_and_first_turn() -> None:
     seen: list[tuple[str, str | None]] = []
 
-    def capture(context: AgentContext, choice: object) -> None:
+    def capture(choice: object) -> None:
         if isinstance(choice, ToolRequest):
             seen.append(("tool_request", choice.call.name))
         else:
@@ -639,3 +639,39 @@ def test_on_choice_receives_parsed_choices_and_first_turn() -> None:
         )
         for _, name in seen
     )
+
+
+def test_callback_error_is_isolated_and_observable() -> None:
+    """P1-01 回归：回调异常不得改变 status/reason，且必须可观测。"""
+
+    def boom(choice: object) -> None:
+        raise RuntimeError("callback boom")
+
+    base = _run(OfflineStubChooser("mixed"))
+    observed = _run(OfflineStubChooser("mixed"), on_choice=boom)
+
+    def comparable(outcome: AgentOutcome) -> tuple[object, ...]:
+        return (
+            outcome.status,
+            outcome.run_id,
+            outcome.model_calls,
+            outcome.tool_calls,
+            outcome.scanned_rows,
+            outcome.traces,
+            outcome.results,
+            outcome.evidence_refs,
+            outcome.claims,
+            outcome.clarification_options,
+            outcome.provenance_summary,
+            outcome.evidence_mode,
+            outcome.turn_id,
+            outcome.stop_reason,
+            (outcome.budget.model_calls_limit, outcome.budget.tool_calls_limit),
+        )
+
+    assert base.status == observed.status == "complete"
+    assert base.stop_reason == observed.stop_reason is None
+    # 除时间预算与观测标记外，逐字段一致（回调异常不影响控制流与结果）。
+    assert comparable(observed) == comparable(base)
+    assert base.observer_error is None
+    assert observed.observer_error == "CALLBACK_ERROR"
