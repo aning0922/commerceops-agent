@@ -364,3 +364,93 @@ pricing 文件仅 stat（`~/.config/commerceops/r5-g5-pricing.json`，0600，103
    增量复核通过后执行；否则 NOT_RUN、不续窗。
 2. 窗口内执行需按新窗口重新生成 `--grant`、提供 `--pricing`；“未完成即 NOT_RUN”。
 3. `r5-a3-review` 对 `a131644..229c5b5` 的增量复核待执行。
+
+---
+
+## 10. G5 诊断修复批（stops/追踪/v2 提示，受测 SHA `6c47255`）
+
+**受测 SHA**：`6c4725574998a25add6fa55f2477ba7eff4f47e4`（tree `7a92378f7387a2a270b633ce1a775bf6717bde33`，分支同上）
+**增量范围**：`e86a1bc..6c47255`（4 个提交）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**授权**：A3 G5 诊断修复补充单（2026-11-29，北京时间签署）。
+**背景**：G5 第二窗口（北京时间 2026-11-29 10:02）live 首轮后 `budget_exceeded`，根因 UNKNOWN；
+本批**零真实模型调用**、不 push/PR/CI，仅离线实现与测试。
+
+### 10.1 原因码 → 触发点映射（一码一点，AgentStatus 词表不变）
+
+| 原因码 | 触发点 | 单测 |
+|---|---|---|
+| `budget.model_calls` | 模型决策轮次用尽仍请求工具 | ✅ |
+| `budget.tool_calls` | 工具调用总数超上限 | ✅ |
+| `budget.tool_repeat` | 单工具重复超 `max_calls_per_turn` | ✅ |
+| `budget.rows_exhausted` | OrdersCall 执行前行预算已耗尽 | ✅ |
+| `budget.tool_capacity` | 工具行容量超限（`ToolCapacityExceeded`） | ✅ |
+| `budget.rows_per_call` | 单次结果行数超工具上限 | ✅ |
+| `budget.rows_total` | 累计行数超上限 | ✅ |
+| `budget.skus` | SKU 累计 >100 | ✅ |
+| `budget.window_span` | 窗口跨度 >30 天 | ✅ |
+| `budget.provider_denied` | provider/台账预算拒绝（`MODEL_BUDGET_DENIED`） | ✅ |
+| `budget.loop_exhausted` | for 循环自然耗尽（防御性，`TurnLimits` model≥1 下不可达） | 防御 |
+| `timeout.before_operation` / `timeout.after_operation` / `timeout.exception` / `timeout.model_port` | 截止预算/异常/模型端口超时 | ✅×4 |
+| `access_denied.identity` / `access_denied.model_port` | 身份复核拒绝 / U-01 端口拒绝 | ✅ |
+| `tool_denied.registry` | 工具不在注册表或 effect 不允许 | ✅ |
+| `source_incomplete.result` | 结果 `complete=False` | ✅ |
+| `insufficient_evidence.no_products` / `.empty_refs` / `.unknown_refs` | 无匹配商品 / 空证据 / 未知证据引用 | ✅×3 |
+| `invalid_response.parse` / `.unexpected` / `.model_port` / `.choice_kind`（防御） | 解析失败 / 未预期异常 / 端口错误 / 判别异常 | ✅（含防御标注） |
+| `invalid_response.based_on` / `.profit_period` / `.evidence_duplicate` / `.claims_mismatch` / `.compare` / `.fact_duplicate` | 决策与证据校验各触发点 | ✅×6 |
+| `invalid_response.result_binding` / `.result_skus` / `.result_windows` | 读侧结果绑定校验 | ✅×3 |
+| `invalid_response.result_profit_binding` | 利润结果店铺/来源/调用绑定不一致 | ✅ |
+| `invalid_response.result_report` | report 读取绑定（防御性：`reports.read` 不可见） | 防御 |
+
+三条防御性分支（`budget.loop_exhausted`、`invalid_response.choice_kind`、`invalid_response.result_report`）
+在已验证 `TurnLimits`（model≥1）与 U-01 四工具集下不可达，保留原因码以防未来放宽，已在设计 §4 书面标注。
+
+### 10.2 其余改动
+
+- `AgentOutcome.stop_reason` / `AgentResult.stop_reason`（加法，默认 `None`，透传）。
+- `run_turn(on_choice=...)`：只收到已解析 `ToolRequest | Final`，紧跟严格解析后调用；不接触原始文本/提示词。
+- `TOOLS_PROMPT_VERSION → r5-agent-tool-v2`；system 提示新增边界原文（≤30 天窗口跨度、≤100 SKU、
+  ≤3 模型决策/≤4 工具调用/≤10000 扫描行、利润期间 ⊆ 上下文且 ≤30 天）；`TurnLimits`/`bounds`/
+  `max_calls_per_turn`/`ROW_LIMIT` 原值零改动。旧 v1 grant 预期 mismatch（第三窗口新签）。
+- live 输出新增 `stop_reason` 与脱敏 `first_choice`（kind、可见工具名、args SHA-256、≤20 项预览）；
+  不持久化原始模型文本/系统提示/完整 args。
+
+### 10.3 Gate（均绑定 6c47255）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-D1 原因码 | `uv run --frozen python -m pytest tests/r5/agent/test_stop_reasons.py -m offline -q` | 0 | 35 passed | 0.30s |
+| A3-D2 追踪/演示 | `… tests/r5/agent/test_demo.py -m offline -q` | 0 | 4 passed | 0.24s |
+| A3-D3 提示对齐 | `… tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 10 passed | 0.22s |
+| 预检 v2 | `… tests/r5/agent/test_g5_preflight.py -m offline -q` | 0 | 22 passed | 0.27s |
+| 载荷兼容 | `… tests/r5/agent/test_payload_compat.py -m offline -q` | 0 | 5 passed | 0.18s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 188 passed / 8 deselected | 3.50s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.21s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4933 passed / **2 failed** / 784 deselected | 1108.47s（02:19:03→02:37:32Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1031 files / 659 files / 368 docs | — |
+| 敏感扫描（工作区/本包） | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部）** | — |
+
+**失败逐条**：
+1. 基线 tzdata（`test_midnight_fallback_…`）——历史同现，原始 EXIT=1 保留。
+2. `tests/test_quality_gates.py::test_approved_actual_history_findings_are_exact_and_git_only` ——
+   **仓库全局历史扫描**因 A5 分支 `codex/r5-a5-web-20261128` 的提交（`fea90c9` 3 条、
+   `6a4f90f` 1 条，均 `frontend/**`）新增 4 条 blocking 而失配；该 4 条不在 A3 分支历史
+   （`merge-base --is-ancestor` 为否），不属 A3 白名单/本批改动，A3 自有提交 blocking=0。
+   保留原样，交 S0/A5 统一处理；本批未修改任何 `frontend/**` 或扫描元数据。
+
+本批**零真实模型调用**、未读 key、未 push/PR/CI；旧 `r5-agent-tool-v1` grant 原样存档。
+
+### 10.4 改动（e86a1bc..6c47255，12 文件，839+/50−，全部白名单内）
+
+`agent/{loop,contracts}.py`、`adapters/model_explanation/{tool_ledger,tool_calls}.py`、
+`scripts/r5_agent_demo.py`、`tests/r5/agent/{test_stop_reasons.py(新),test_demo,test_model_tools,test_g5_ledger,test_tool_calls_adapter,test_payload_compat}.py`、
+`docs/r5/A3_DESIGN.md`。未改：M3 行为/测试、迁移、frontend/workflows/entrypoints/CI/锁、`deepseek.py`、
+A3 既有冻结证据文件。
+
+### 10.5 未解决项
+
+1. 失败 #2 为 A5 分支引入的仓库全局历史扫描失配，需 S0/A5 处理后方可恢复全量全绿。
+2. 第三窗口需新签 grant（新时间 + 新源码 SHA + `r5-agent-tool-v2`）后在窗口内发起 G5；
+   未完成记 NOT_RUN、不续窗。
+3. `r5-a3-review` 对 `e86a1bc..6c47255` 的增量复核待执行。
