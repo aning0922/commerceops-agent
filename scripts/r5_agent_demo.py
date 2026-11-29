@@ -243,7 +243,7 @@ def _live(arguments: argparse.Namespace) -> int:
         )
     first: dict[str, Any] | None = None
 
-    def capture(context: Any, choice: ToolRequest | Final) -> None:
+    def capture(choice: ToolRequest | Final) -> None:
         nonlocal first
         if first is None:
             first = _first_choice(choice)
@@ -266,6 +266,7 @@ def _live(arguments: argparse.Namespace) -> int:
             "window_id": grant.window_id,
             "status": result.status,
             "stop_reason": result.stop_reason,
+            "observer_error": result.observer_error,
             "first_choice": first,
             "result": result.model_dump(mode="json"),
             "calls": [

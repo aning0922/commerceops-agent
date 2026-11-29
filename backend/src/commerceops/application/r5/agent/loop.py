@@ -47,13 +47,18 @@ from commerceops.application.r5.agent.contracts import (
 from commerceops.application.r5.agent.registry import ToolRegistry
 
 T = TypeVar("T")
-MODEL_STATUS: dict[str, AgentStatus] = {
-    "U01_NOT_EFFECTIVE": "access_denied",
-    "MODEL_TIMEOUT": "timeout",
-    "MODEL_BUDGET_DENIED": "budget_exceeded",
-    "MODEL_UNAVAILABLE": "invalid_response",
-    "MODEL_INVALID": "invalid_response",
+MODEL_STOP_REASONS: dict[str, tuple[AgentStatus, str]] = {
+    "MODEL_BUDGET_DENIED": ("budget_exceeded", "budget.provider_denied"),
+    "MODEL_TIMEOUT": ("timeout", "timeout.model_port"),
+    "U01_NOT_EFFECTIVE": (
+        "access_denied",
+        "access_denied.model_port",
+    ),
 }
+MODEL_STOP_FALLBACK: tuple[AgentStatus, str] = (
+    "invalid_response",
+    "invalid_response.model_port",
+)
 
 
 @dataclass(frozen=True)
@@ -138,7 +143,7 @@ async def run_turn(
     run_id: UUID,
     limits: TurnLimits = CONTRACT_LIMITS,
     clock: Callable[[], float] = monotonic,
-    on_choice: Callable[[AgentContext, ToolRequest | Final], None] | None = None,
+    on_choice: Callable[[ToolRequest | Final], None] | None = None,
 ) -> AgentOutcome:
     start = clock()
     deadline = start + limits.deadline_seconds
@@ -146,6 +151,7 @@ async def run_turn(
     if mode not in ("offline_stub", "actual_provider"):
         mode = "offline_stub"
     models = tools = rows = 0
+    observer_error: str | None = None
     traces: list[AgentTrace] = []
     results: list[ReadResult | ProfitResult] = []
     summaries: list[ToolSummary] = []
@@ -207,6 +213,7 @@ async def run_turn(
             provenance_summary=provenance_entries(results) if final is not None else (),
             evidence_mode=mode,
             stop_reason=reason,
+            observer_error=observer_error,
         )
 
     def known_facts() -> dict[str, FactView]:
@@ -251,19 +258,19 @@ async def run_turn(
             try:
                 raw = await bounded(lambda: chooser.choose(context, tuple(summaries)))
             except ModelPortError as exc:
-                model_reason = {
-                    "MODEL_BUDGET_DENIED": "budget.provider_denied",
-                    "MODEL_TIMEOUT": "timeout.model_port",
-                    "U01_NOT_EFFECTIVE": "access_denied.model_port",
-                }.get(exc.code, "invalid_response.model_port")
-                raise Stop(MODEL_STATUS.get(exc.code, "invalid_response"), model_reason) from None
+                status, reason = MODEL_STOP_REASONS.get(exc.code, MODEL_STOP_FALLBACK)
+                raise Stop(status, reason) from None
             try:
                 choice = parse_agent_choice(raw)
             except ValueError:
                 raise Stop("invalid_response", "invalid_response.parse") from None
             if on_choice is not None:
-                # 只暴露已解析的选择；回调不得接收原始模型文本或提示词。
-                on_choice(context, choice)
+                # 只暴露已解析的选择（不传 context/原始文本/提示词）；回调异常
+                # 独立隔离：不得改变 status/reason，也不得静默——记录固定码。
+                try:
+                    on_choice(choice)
+                except Exception:
+                    observer_error = observer_error or "CALLBACK_ERROR"
             if isinstance(choice, Final):
                 await authorize()
                 for old_call in executed:

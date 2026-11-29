@@ -443,6 +443,7 @@ class AgentOutcome:
     evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"
     turn_id: int = 1
     stop_reason: str | None = None
+    observer_error: str | None = None
 
 
 class AgentResult(ResultPayload):
@@ -457,6 +458,7 @@ class AgentResult(ResultPayload):
     traces: tuple[AgentTrace, ...] = Field(max_length=4)
     profit_results: tuple[ProfitResult, ...] = Field(default=(), max_length=4)
     stop_reason: str | None = None
+    observer_error: str | None = None
 
     @model_validator(mode="after")
     def agent_disclosure(self) -> Self:
@@ -497,6 +499,7 @@ class AgentResult(ResultPayload):
             budget=value.budget,
             evidence_mode=value.evidence_mode,
             stop_reason=value.stop_reason,
+            observer_error=value.observer_error,
         )
 
     def outcome(self) -> "Outcome":
