@@ -793,3 +793,68 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
   12 项 checks 全 true，`U01_WINDOW_MISMATCH` 不存在。
 - Gate：`tests/r5` 226 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
   ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 18. live 演示利润注册表修复（批 7，受测 SHA `782fd07`）
+
+**受测 SHA**：`782fd07f1a26e4999f90024ac7f4b3f54e41235f`（tree `f9f3cf2d481baca1d0fc19a2dc85b62b4da6941f`，分支同上）
+**增量**：`e628ea2..782fd07`（2 个提交：`3f2c201`→`782fd07`）。**证据补录提交**：本文件所在提交。
+**背景**：窗口 6 首次进入工具执行阶段，`source_incomplete.result` 停止（模型首轮查 shop-a 利润）。
+
+### 18.1 根因复核（比窗口报告更精确）
+
+复现窗口 6 的实际参数（shop-a、2026-10、`sku/shop-a/100/p`、`sku/shop-a/101/p`）：
+- 对默认 PARTIAL 源：`complete=False`、`quality_flags=('SKU_NOT_FOUND',)`——**不是**仅 PARTIAL；
+- 对 `shop_a_complete_source()`：同样 `SKU_NOT_FOUND`（15 行）；
+- 原因：M3 夹具键不是 R5 数据集的已知 SKU；且 `compute.contribution` 要求键以 `shop_key/` 开头，
+  直接把数据集键改成 M3 键会触发 `CURRENCY_MISMATCH`（已实测），因此**单换 complete 源不足以修复**。
+
+### 18.2 修复（白名单内，产品 contracts/tools 零改动）
+
+- `tests/r5/agent/support.py`：新增 `live_tools()` = `default_tools(complete=True)`；`complete=True`
+  且 shop-a 时使用 COMPLETE 源，并在**端口层** `_AliasProfitPort` 将 M3 夹具键
+  `sku/shop-a/100/p`↔`shop-a/sku-a1`、`101`↔`sku-a2` 别名到 R5 金标键后计算，结果键/标签再映射回请求键。
+- 默认 `default_tools()` 完全不变（PARTIAL / SKU_NOT_FOUND）。
+- `scripts/r5_agent_demo.py`：**仅 live 路径**改用 `support.live_tools()`；离线 `run()` 不变。
+- 未改：契约/上限/prompt/原因码/`deepseek.py`/M3。
+
+### 18.3 测试（`test_live_registry.py`，3 passed）
+
+- live 注册表对窗口 6 实际参数返回 **COMPLETE**（flags 空），值手写断言：净销售 3750、成本 3130、
+  费用 150、头程 420、贡献 50、完整性 COMPLETE；`sku_keys`/`sku_labels` 映射回夹具键。
+- 默认注册表同参数仍 `SKU_NOT_FOUND`；无 SKU 查询仍 `PARTIAL_CONTRIBUTION`（防误改）。
+- 离线 `--scenario cross-domain` 逐字段不变：complete、model_calls=3、tool_calls=2、scanned_rows=8、
+  domains `[inventory, orders]`、based_on `[[], [c1]]`、provenance `[(synthetic,10)]`、parse_failure null。
+
+### 18.4 P2 记录（不修语义）
+
+`tool_calls=0` 与 `scanned_rows=14` 并存：loop 在工具返回后进行完整性检查，失败即停止，
+`tools` 计数在检查通过后才自增；行数已累计。这是**口径问题**，不是执行失败；
+本批不改计数语义，仅记录，供第三窗口结果解读。
+
+### 18.5 Gate（均绑定 782fd07）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| live 注册表 | `uv run --frozen python -m pytest tests/r5/agent/test_live_registry.py -m offline -q` | 0 | 3 passed | 0.24s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 229 passed / 8 deselected | 1.11s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.18s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4974 passed / **2 failed** / 784 deselected | 1127.01s（12:44:34→13:03:23Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1035 files / 663 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 18.6 改动（4 文件）
+
+`tests/r5/agent/support.py`、`scripts/r5_agent_demo.py`、`tests/r5/agent/test_live_registry.py`（新）、
+`docs/r5/A3_DESIGN.md`。零真实调用、未读 key、未 push。
+
+### 18.7 未解决项
+
+1. 窗口 7 须复核通过后另签（新时间 + 新 SHA + `r5-agent-tool-v2`）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `e628ea2..782fd07` 的增量复核待执行。
