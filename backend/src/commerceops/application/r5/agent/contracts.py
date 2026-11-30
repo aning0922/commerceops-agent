@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 
@@ -163,10 +163,38 @@ class ModelProductsCall(Strict):
     args: ProductsArgs
 
 
+class ModelWindow(Strict):
+    """模型可见时间窗：naive 按 UTC 归一化，aware 原样保留；内部 Window 仍严格。"""
+
+    start: datetime
+    end: datetime
+
+    def _normalized(self) -> tuple[datetime, datetime]:
+        start = self.start if self.start.utcoffset() is not None else self.start.replace(tzinfo=UTC)
+        end = self.end if self.end.utcoffset() is not None else self.end.replace(tzinfo=UTC)
+        return start, end
+
+    @model_validator(mode="after")
+    def valid(self) -> Self:
+        start, end = self._normalized()
+        if start >= end:
+            raise ValueError("INVALID_WINDOW")
+        return self
+
+    def to_window(self) -> Window:
+        start, end = self._normalized()
+        return Window(start=start, end=end)
+
+
+class ModelOrdersArgs(Strict):
+    skus: tuple[Key, ...] = Field(min_length=1, max_length=100)
+    windows: tuple[ModelWindow, ...] = Field(min_length=1, max_length=2)
+
+
 class ModelOrdersCall(Strict):
     tool_call_id: Key
     name: Literal["get_orders_summary"]
-    args: OrdersArgs
+    args: ModelOrdersArgs
 
 
 class ModelInventoryCall(Strict):
@@ -196,7 +224,12 @@ def canonical_call(call: ModelCall | object) -> AgentCall:
         )
     if isinstance(call, ModelOrdersCall):
         return OrdersCall(
-            tool_call_id=call.tool_call_id, name="commerce.read_orders", args=call.args
+            tool_call_id=call.tool_call_id,
+            name="commerce.read_orders",
+            args=OrdersArgs(
+                skus=call.args.skus,
+                windows=tuple(window.to_window() for window in call.args.windows),
+            ),
         )
     if isinstance(call, ModelInventoryCall):
         return InventoryCall(
