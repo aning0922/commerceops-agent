@@ -631,3 +631,59 @@ M3/迁移/frontend/entrypoints/CI/锁、既有冻结证据。
 2. 窗口 4 须复核通过后另签补充单（新时间 + 新源码 SHA + `r5-agent-tool-v2`）。
 3. A5 外部 4 条 blocking 待 S0/A5 处理。
 4. `r5-a3-review` 对 `c73da2d..234b721` 的增量复核待执行。
+
+---
+
+## 14. 第四窗口常量最小提交（受测 SHA `da1c3ee`）
+
+**受测 SHA**：`da1c3ee977f68d71adcd616a02c920523d84e06f`（tree `e01db085897106d249994f5002c5f8173c4797ec`，分支同上）
+**增量范围**：`cf138cb..da1c3ee`（1 个提交）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**背景**：第四窗口（北京时间 2026-12-01 10:00–12:00）获批准；常量仍为 11-30 会使预检
+`U01_WINDOW_MISMATCH`。本批仅改窗口常量与受影响期望。
+
+### 14.1 变更
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T02:00/04:00Z`；其他逻辑零改动。
+- 测试 fixture：`test_g5_preflight.py` INSIDE/AFTER、`test_tool_calls_adapter.py` 窗口时刻改为
+  12-01（BEFORE 仍 11-28，早于新窗口；历史窗口用例未删）。
+- `A3_DESIGN` 窗口文案更新为第四窗口；prompt v2/原因码/解析容忍/上限/demo 零改动。
+
+### 14.2 预检原样输出（临时 fixture；不读真实 key）
+
+```
+status: READY
+window: NOT_OPEN
+key_read: false
+actual_provider_requests: 0
+checks: grant/tools/prompt_version/ledger/ledger_path/key_file/key_permissions/
+        key_owner/key_size/pricing_file/pricing_permissions/pricing_schema 全部 ok=true
+exit: 0
+```
+
+`U01_WINDOW_MISMATCH` 已消失，状态为窗口未开（NOT_OPEN）。临时目录已删除。
+
+### 14.3 Gate（均绑定 da1c3ee）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 209 passed / 8 deselected | 1.25s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 4.53s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4954 passed / **2 failed** / 784 deselected | 1060.43s（17:40；04:39:52→04:57:34Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1033 files / 661 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 14.4 改动（cf138cb..da1c3ee，4 文件）
+
+`adapters/model_explanation/tool_ledger.py`、`tests/r5/agent/{test_g5_preflight,test_tool_calls_adapter}.py`、
+`docs/r5/A3_DESIGN.md`。未改：prompt v2/原因码/解析容忍/上限/demo/M3/frontend/entrypoints/CI/锁、`deepseek.py`。
+
+### 14.5 未解决项
+
+1. 第四窗口真实预检须 S0 以签署 grant（绑定新 SHA + `r5-agent-tool-v2`）与真实 key/pricing 执行。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `cf138cb..da1c3ee` 的增量复核待执行。
