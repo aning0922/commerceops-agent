@@ -723,3 +723,57 @@ checks: grant/tools/prompt_version/ledger/ledger_path/key_file/key_permissions/
 ### 15.4 改动（4 文件）
 `tool_ledger.py`、`tests/r5/agent/{test_g5_preflight,test_tool_calls_adapter}.py`、`A3_DESIGN.md`。
 零真实调用、未读 key、未 push。
+
+---
+
+## 16. R5 SkuKey 有界放宽（批 6，受测 SHA `3774382`）
+
+**受测 SHA**：`3774382cb903c3b0dbb0c22838dde60a07f8b33e`（tree `2d9751b70fc555d54eabb35fb623412e2cc83b50`，分支同上）
+**增量**：`51e7e50..3774382`（2 个提交：`a9fd7d6`→`3774382`）。**证据补录提交**：本文件所在提交。
+**授权**：A3 SKU_KEY 补充单（绑定 A3 + A1/A2 主授权，覆盖 `application/r5/contracts.py`）。
+**根因**：窗口 5 模型输出正确，但 R5 `SkuKey` 只允许一个 `/`，夹具 `sku/shop-a/100/p` 三段 `/` 被拒。
+
+### 16.1 正则对照
+
+| | 正则 |
+|---|---|
+| 旧 | `^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_.-]{0,63}$`（恰好 2 段） |
+| 新 | `^[a-z0-9][a-z0-9-]{0,31}(/[a-z0-9][a-z0-9._-]{0,63}){1,7}$` + `max_length=128` + `AfterValidator`（拒绝空白/控制字符，含 `$` 容忍的尾随换行） |
+
+首段保持旧 shop-key 形态，后续每段保持旧 label 形态；旧两段键全部仍有效（旧集合是新集合子集），
+总长上界 128；`SkuLabel`、M3 契约与测试零改动。
+
+### 16.2 正负例（`test_sku_key_contract.py`，17 passed）
+
+- 接受：`support.context().initial_skus`（`sku/shop-a/100/p`、`sku/shop-a/101/p`）；
+  `sku/shop-a/100/v/red`；A1/A2 金标全部 listing/成本 `sku_key`；`ProfitArgs` 同时接受
+  `shop-a/sku-a1` 与 `sku/shop-a/100/p`。
+- 拒绝：空串、纯空格、尾随空格、尾随换行、控制字符（`\x00`）、大写、无 `/`、尾空段、
+  首空段、双斜杠、总长 129、单段 65 字符、9 段；`ProfitArgs` 对非法 SKU 报 ValidationError。
+
+### 16.3 Gate（均绑定 3774382）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| SkuKey 契约 | `uv run --frozen python -m pytest tests/r5/agent/test_sku_key_contract.py -m offline -q` | 0 | 17 passed | 0.17s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 226 passed / 8 deselected | 1.15s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.27s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4971 passed / **2 failed** / 784 deselected | 1099.71s（09:39:00→09:57:21Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1034 files / 662 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 16.4 改动（3 文件）
+
+`application/r5/contracts.py`（仅 `SkuKey` + 校验器）、`tests/r5/agent/test_sku_key_contract.py`（新）、
+`docs/r5/A3_DESIGN.md`。未改：`SkuLabel`、M3 契约/测试、prompt/上限/原因码/demo、
+frontend/entrypoints/CI/锁、`deepseek.py`。
+
+### 16.5 未解决项
+
+1. 窗口 6 须复核通过后另签（新时间 + 新 SHA + `r5-agent-tool-v2`）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `51e7e50..3774382` 的增量复核待执行。
