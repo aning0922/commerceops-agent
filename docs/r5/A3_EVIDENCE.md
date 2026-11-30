@@ -567,3 +567,67 @@ exit: 0
 1. 第三窗口真实预检须由 S0 以签署 grant（绑定新 SHA + `r5-agent-tool-v2`）与真实 key/pricing 路径执行。
 2. A5 外部 4 条 blocking 待 S0/A5 处理（与 A3 无关）。
 3. `r5-a3-review` 对 `6644b67..adb7d97` 的增量复核待执行。
+
+---
+
+## 13. G5 诊断批 4：解析失败证据与有界容忍（受测 SHA `234b721`）
+
+**受测 SHA**：`234b721e4b07fa699e1935cd5af1c3b72e70c113`（tree `97341d7aa0b88e2f715b43c4225dfa6ae75f6761`，分支同上）
+**增量范围**：`c73da2d..234b721`（3 个提交：`02a1882`→`50115d2`→`234b721`）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**背景**：窗口 3 的 `stop_reason=invalid_response.parse` 确认为解析失败，但原始模型输出未捕获，
+根因 UNKNOWN。本批补有界解析证据与单层围栏容忍；零真实调用、不 push。
+
+### 13.1 解析矩阵（`test_parse_tolerance.py`）
+
+| 输入 | 结果 |
+|---|---|
+| 纯 JSON | 接受（ToolRequest） |
+| 前后空白 + 纯 JSON | 接受（strip） |
+| 恰好一层 ```json 围栏（块外无字符） | 接受 |
+| 散文 + 围栏 | 拒绝（invalid_response.parse） |
+| 两段围栏 | 拒绝 |
+| ```python 等其他语言标记 | 拒绝 |
+| 未闭合围栏 | 拒绝 |
+| 围栏后多余 ``` | 拒绝 |
+| 围栏内重复 JSON 键 | 拒绝（DUPLICATE_JSON_KEY 仍生效） |
+
+块内仍走原严格校验：限长 65 536 字节、重复键拒绝、discriminated schema。
+
+### 13.2 解析失败证据（有界）
+
+- `ParseFailure(excerpt, error)`：`excerpt = raw[:2048]`；`error` 为 `JSONDecodeError` 位置
+  （line/column）或 pydantic 校验摘要（仅 `type@loc`，不含输入值）、其他异常 `类型: 摘要≤256`；
+  无 traceback。
+- `run_turn(..., diagnostics=...)`：仅在 `invalid_response.parse` 时调用一次；回调异常与
+  `on_choice` 同规则隔离——不改变 status/reason，记 `CALLBACK_ERROR` 到 `observer_error`。
+- demo live 输出新增 `parse_failure`（成功为 `null`；失败为 `{excerpt, error}`）；不写文件、
+  不进 `AgentResult` 常规字段（不污染 M3/ResultPayload 语义）；offline 报告同样含 `parse_failure: null`。
+
+### 13.3 Gate（均绑定 234b721）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| 解析矩阵/诊断 | `uv run --frozen python -m pytest tests/r5/agent/test_parse_tolerance.py -m offline -q` | 0 | 14 passed | 0.25s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 209 passed / 8 deselected | 1.14s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.34s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4954 passed / **2 failed** / 784 deselected | 1256.48s（20:56；03:30:17→03:51:16Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1033 files / 661 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 13.4 改动（c73da2d..234b721，5 文件，全部白名单内）
+
+`agent/{contracts,loop}.py`、`scripts/r5_agent_demo.py`、`tests/r5/agent/test_parse_tolerance.py`（新）、
+`docs/r5/A3_DESIGN.md`。未改：上限、prompt 版本（仍 v2）、原因码集合、`deepseek.py`、
+M3/迁移/frontend/entrypoints/CI/锁、既有冻结证据。
+
+### 13.5 未解决项
+
+1. 窗口 3 已过期（`invalid_response.parse` 根因未定；本批只补证据与容忍，不重试、不续窗）。
+2. 窗口 4 须复核通过后另签补充单（新时间 + 新源码 SHA + `r5-agent-tool-v2`）。
+3. A5 外部 4 条 blocking 待 S0/A5 处理。
+4. `r5-a3-review` 对 `c73da2d..234b721` 的增量复核待执行。
