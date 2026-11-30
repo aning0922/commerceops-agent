@@ -111,6 +111,9 @@
    不改变 status/reason，也不静默——以固定码 `CALLBACK_ERROR` 记录到
    `AgentOutcome.observer_error`/`AgentResult.observer_error`，供证据核对。
 
+10. 模型可见时间归一化（批 8）：`ModelWindow`/`ModelOrdersArgs` 允许 naive datetime 并按 UTC 归一化，
+    aware 原样保留；`canonical_call` 转为内部 `OrdersCall` 后，内部 `Window` 仍要求 aware（零放宽）。
+    其他工具的 args 不受影响。
 9. 有界解析容忍（批次 4）：`parse_agent_choice` 只接受两种输入——strip 后整段纯 JSON，
    或恰好一层 ```json 围栏且块外无任何其他字符；块内仍走原严格校验（限长 64 KiB、重复键拒绝、
    schema）。多段围栏、块外散文、其他语言标记、未闭合围栏一律 `invalid_response.parse`。
@@ -162,10 +165,11 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
   provider 原生 `tool_calls` 字段被既有解析器拒绝，模型必须输出 JSON 信封。
 - 发送前经 `Admission.reserve`（同 M3 预算纪律）；请求体与既有解释器同形
   （固定模型、`thinking disabled`、`stream=false`、`json_object`、`max_tokens=800`）。
-- prompt 版本固定 `r5-agent-tool-v2`（G5 诊断批：提示词新增边界说明，必须换版本；
-  旧 `r5-agent-tool-v1` 的 grant 预期 mismatch，需第三窗口新签 grant）；目录与结果摘要序列化限长 48 KB。
+- prompt 版本固定 `r5-agent-tool-v3`（批 8：新增 datetime 时区/窗口期间/initial_skus 约束；
+  旧 v1/v2 grant 预期 mismatch，换窗换版须新签 grant）；目录与结果摘要序列化限长 48 KB。
   系统提示显式声明（不放宽任何上限）：订单窗口跨度 ≤30 天、SKU 总数 ≤100、
-  单轮 ≤3 次模型决策、≤4 次工具调用、≤10000 扫描行、利润期间 ⊆ 上下文且 ≤30 天。
+  单轮 ≤3 次模型决策、≤4 次工具调用、≤10000 扫描行、利润期间 ⊆ 上下文且 ≤30 天；
+  datetime 必须带时区偏移、订单窗口必须在上下文 period_from–period_to 内且合计跨度 ≤30 天、SKU 用 initial_skus。
   每次 `choose` 的 `ModelReply`（request_id/usage/latency/cost/stop/error）保留在
   `adapter.replies`，供 G5 逐调用证据。
 - 适配器只接受 U-01 §2 的 4 个模型可见工具目录；其他目录（含内部 `reports.read`）构造即拒。
@@ -267,6 +271,7 @@ U-01 第七窗口已签（2026-11-30T14:30–15:30Z，北京时间 11-30 22:30�
 | A3-D1 原因码 | `tests/r5/agent/test_stop_reasons.py`：每个可达 Stop 触发点独立原因码单测（含全部 budget 触发点）；`test_stop_reason_drift_guard.py` 静态解析 `loop.py` 的 Stop/outcome/模型映射常量，集合与本文档一致，新触发点未登记即红；三条防御性分支书面标注且仅此三条 |
 | A3-D2 脱敏追踪 | `test_demo.py`：`first_choice` 仅 kind/可见工具名/args SHA-256/≤20 项预览；原始模型文本与内名不入输出；`on_choice` 只收到已解析 choice |
 | A3-D3 提示对齐 | `test_model_tools.py`：提示含 ≤30 天/≤100 SKU/调用上限原文；版本 v2；上限值零放宽 |
+| 时间归一化 | `test_model_time.py`：naive→UTC、aware 保留、混合窗接受；inverted/空/3 窗拒绝；内部 Window 仍拒 naive；其他工具不变 |
 | 解析容忍/诊断 | `test_parse_tolerance.py`：纯 JSON/单层 json 围栏通过，散文/双围栏/python 标记/未闭合拒绝，围栏内重复键仍拒；diagnostics 收 ≤2048 摘录与错误摘要、异常隔离；demo 输出 `parse_failure`（成功 null） |
 | 利润口径 | `tests/r5/agent/test_profit_tool.py`：空 SKU 全店 600/3500、COMPLETE+头程 −130、SKU 过滤、跨店/时区/30 天/`date.max` 边界 |
 | A3-G6 | `pytest tests/r5 -m offline`、`pytest -m offline`、`ruff`、`mypy`、`scripts.check_docs` |
