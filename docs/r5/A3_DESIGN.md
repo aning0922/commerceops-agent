@@ -111,6 +111,12 @@
    不改变 status/reason，也不静默——以固定码 `CALLBACK_ERROR` 记录到
    `AgentOutcome.observer_error`/`AgentResult.observer_error`，供证据核对。
 
+9. 有界解析容忍（批次 4）：`parse_agent_choice` 只接受两种输入——strip 后整段纯 JSON，
+   或恰好一层 ```json 围栏且块外无任何其他字符；块内仍走原严格校验（限长 64 KiB、重复键拒绝、
+   schema）。多段围栏、块外散文、其他语言标记、未闭合围栏一律 `invalid_response.parse`。
+   解析失败时可选 `diagnostics(ParseFailure)` 回调收到有界证据（`excerpt` ≤2048 字符、
+   `error` 为 JSON 错误位置或 pydantic 校验摘要，不含 traceback），每失败一次调用一次；
+   回调异常与 `on_choice` 同规则隔离（不影响控制流，记 `CALLBACK_ERROR` 到 `observer_error`）。
 G1 场景（离线 stub）：`commerce.read_inventory` →（`based_on=["c1"]`）`commerce.read_orders`。
 订单调用的 SKU 集合与 7 天窗口终点均取自库存结果（`sku_keys` 与 `as_of`），
 域集合 `{inventory, orders}` 命中“利润/订单/库存”中的两域；测试逐项断言。
@@ -208,8 +214,9 @@ output_per_million`；version 必须 `ds-v41-peak-20261010`；两价格为有限
 这与解释器的 `model_probe verify-config` 分开，是其补充而非替代；第二窗口补充单要求
 pricing 文件路径 `~/.config/commerceops/r5-g5-pricing.json`（600）。
 
-**live 入口**：live 输出新增 `stop_reason`、`observer_error` 与脱敏 `first_choice`（kind、模型可见工具名、
-args SHA-256、≤20 项 args 预览）；不持久化原始模型文本、系统提示或完整 args。
+**live 入口**：live 输出新增 `stop_reason`、`observer_error`、脱敏 `first_choice`（kind、模型可见工具名、
+args SHA-256、≤20 项 args 预览）与 `parse_failure`（成功为 null；失败时为 ≤2048 字符摘录
++错误摘要）；不写文件、不进 `AgentResult` 常规字段，不持久化原始模型文本、系统提示或完整 args。
 `--live` 无 grant 或无 key-file → `NOT_RUN/U01_NOT_EFFECTIVE`（不读 key）；
 窗口外 → `NOT_RUN/U01_WINDOW_NOT_OPEN`（不构造 ledger、不读 key）；
 窗口内先预检（含 pricing），失败 → `NOT_RUN/PREFLIGHT_FAILED`；通过后才读取 key、
@@ -254,6 +261,7 @@ U-01 第三窗口已签（2026-11-30T02:00–04:00Z，北京时间 11-30 10:00�
 | A3-D1 原因码 | `tests/r5/agent/test_stop_reasons.py`：每个可达 Stop 触发点独立原因码单测（含全部 budget 触发点）；`test_stop_reason_drift_guard.py` 静态解析 `loop.py` 的 Stop/outcome/模型映射常量，集合与本文档一致，新触发点未登记即红；三条防御性分支书面标注且仅此三条 |
 | A3-D2 脱敏追踪 | `test_demo.py`：`first_choice` 仅 kind/可见工具名/args SHA-256/≤20 项预览；原始模型文本与内名不入输出；`on_choice` 只收到已解析 choice |
 | A3-D3 提示对齐 | `test_model_tools.py`：提示含 ≤30 天/≤100 SKU/调用上限原文；版本 v2；上限值零放宽 |
+| 解析容忍/诊断 | `test_parse_tolerance.py`：纯 JSON/单层 json 围栏通过，散文/双围栏/python 标记/未闭合拒绝，围栏内重复键仍拒；diagnostics 收 ≤2048 摘录与错误摘要、异常隔离；demo 输出 `parse_failure`（成功 null） |
 | 利润口径 | `tests/r5/agent/test_profit_tool.py`：空 SKU 全店 600/3500、COMPLETE+头程 −130、SKU 过滤、跨店/时区/30 天/`date.max` 边界 |
 | A3-G6 | `pytest tests/r5 -m offline`、`pytest -m offline`、`ruff`、`mypy`、`scripts.check_docs` |
 | 安全边界 | `tests/r5/agent/test_access_guards.py`：逐次权限复核、撤权、未知 `based_on`、未注册工具、利润期间越界/超 30 天 |
