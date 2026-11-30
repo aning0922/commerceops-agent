@@ -874,3 +874,60 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
   12 项 checks 全 true。
 - Gate：`tests/r5` 229 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
   ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 20. 模型可见时间归一化与 prompt v3（批 8，受测 SHA `0bf517e`）
+
+**受测 SHA**：`0bf517ee75cd6215457092a02166b934ea7eb77a`（tree `864fdfd096448331a679afcccf98bd3d7649b064`，分支同上）
+**增量**：`3de50ac..0bf517e`（3 个提交：`e3370ba`→`18382af`→`0bf517e`）。**证据补录提交**：本文件所在提交。
+**背景**：窗口 7 模型输出 naive datetime，`Window` 拒绝；次生：9 月窗口超上下文、合计 61 天 >30。
+
+### 20.1 变更
+
+- `agent/contracts.py`：新增 `ModelWindow`/`ModelOrdersArgs`；`ModelOrdersCall.args` 改用后者。
+  `ModelWindow` 允许 naive（按 UTC 归一化，`replace(tzinfo=UTC)`）与 aware（原样保留，不转换）；
+  `start>=end` 拒绝（归一化后比较）。`canonical_call` 转为内部 `OrdersCall`：
+  内部 `Window` 仍要求 aware（零放宽），naive 永不出现在内部契约中。其他工具不变。
+- prompt v3：`TOOLS_PROMPT_VERSION = "r5-agent-tool-v3"`；SYSTEM_PROMPT 新增：
+  datetime 必须带时区偏移（如 `+00:00`）；订单窗口必须在上下文 `period_from–period_to` 内；
+  所有窗口合计跨度 ≤30 天；SKU 使用上下文 `initial_skus`。上限零放宽。
+
+### 20.2 naive/aware 矩阵（`test_model_time.py`，9 passed）
+
+| 输入 | 结果 |
+|---|---|
+| naive start/end（窗口 7 实际 JSON） | 接受；canonical 后 `utcoffset==0` 且等于按 UTC 解释的时刻 |
+| aware `+08:00` | 接受；canonical 保留 `+08:00`（hour/day 不变） |
+| 同一窗口 naive start + aware end | 接受；分别归一化/保留 |
+| start==end 或 start>end（naive 或 aware） | 拒绝 |
+| 空 windows / 3 个 windows | 拒绝 |
+| 非 orders 工具（profit/inventory/products） | 行为不变（profit 日期字段不受影响） |
+| 内部 `Window` 直接构造 naive | 仍拒绝（内部契约零放宽） |
+
+### 20.3 Gate（均绑定 0bf517e）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| 时间归一化 | `uv run --frozen python -m pytest tests/r5/agent/test_model_time.py -m offline -q` | 0 | 9 passed | 0.19s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 238 passed / 8 deselected | 1.11s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.20s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4983 passed / **2 failed** / 784 deselected | 1135.22s（14:37:14→14:56:11Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1036 files / 664 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 20.4 改动（7 文件）
+
+`agent/contracts.py`、`adapters/model_explanation/{tool_ledger,tool_calls}.py`、
+`tests/r5/agent/{test_model_time.py(新),test_model_tools.py,test_g5_ledger.py}`、`docs/r5/A3_DESIGN.md`。
+未改：上限、原因码、M3、SkuKey、frontend/entrypoints/CI/锁、`deepseek.py`。
+
+### 20.5 未解决项
+
+1. 窗口 8 须复核通过后另签（建议北京时间明日 10:00–11:00，待用户确认；新时间 + 新 SHA + `r5-agent-tool-v3`）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `3de50ac..0bf517e` 的增量复核待执行。
