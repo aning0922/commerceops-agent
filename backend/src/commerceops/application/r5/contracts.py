@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from commerceops.application.v4_demo.contracts import Contract, Counter, Currency, Digest, Timestamp
 
@@ -15,7 +15,23 @@ NONNEGATIVE_AMOUNT_PATTERN = re.compile(r"^(0|[1-9][0-9]{0,19})(\.[0-9]{0,5}[1-9
 Amount = Annotated[str, Field(pattern=AMOUNT_PATTERN.pattern)]
 NonnegativeAmount = Annotated[str, Field(pattern=NONNEGATIVE_AMOUNT_PATTERN.pattern)]
 SkuLabel = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
-SkuKey = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_.-]{0,63}$")]
+
+
+def _sku_key_text(value: str) -> str:
+    # pydantic 的 Rust regex 不支持 \Z；这里显式拒绝控制字符/空白（含 $ 容忍的尾随换行）。
+    if not value.isprintable() or any(character.isspace() for character in value):
+        raise ValueError("INVALID_SKU_KEY")
+    return value
+
+
+SkuKey = Annotated[
+    str,
+    Field(
+        pattern=r"^[a-z0-9][a-z0-9-]{0,31}(?:/[a-z0-9][a-z0-9._-]{0,63}){1,7}$",
+        max_length=128,
+    ),
+    AfterValidator(_sku_key_text),
+]
 ShopKey = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")]
 IdentifierText = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
 ColumnName = Annotated[str, Field(min_length=1, max_length=80)]
