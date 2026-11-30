@@ -44,7 +44,7 @@ def _payload(name: str, args: dict[str, object]) -> str:
 
 
 def test_signed_tool_mapping_is_exact() -> None:
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v2"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v3"
     assert MODEL_TOOL_MAP == {
         "get_product_identity": "commerce.read_products",
         "get_orders_summary": "commerce.read_orders",
@@ -173,6 +173,10 @@ def test_system_prompt_states_contract_bounds() -> None:
     assert "SKU 总数不得超过 100" in SYSTEM_PROMPT
     assert "单轮最多 3 次模型决策、4 次工具调用、10000 扫描行" in SYSTEM_PROMPT
     assert "利润期间必须在上下文期间内且跨度不超过 30 天" in SYSTEM_PROMPT
+    assert "datetime 必须带时区偏移（如 +00:00）" in SYSTEM_PROMPT
+    assert "订单窗口必须在上下文 " in SYSTEM_PROMPT
+    assert "所有窗口合计跨度 ≤30 天" in SYSTEM_PROMPT
+    assert "SKU 使用上下文 initial_skus" in SYSTEM_PROMPT
     from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
 
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v2"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v3"

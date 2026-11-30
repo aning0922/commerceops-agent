@@ -93,7 +93,7 @@ def test_reserve_and_settle_record_metadata_without_secrets(tmp_path: Path) -> N
     assert set(entry) == ENTRY_FIELDS
     assert entry["call_id"] == request.request_id
     assert entry["model"] == "deepseek-flash"
-    assert entry["prompt_version"] == "r5-agent-tool-v2"
+    assert entry["prompt_version"] == "r5-agent-tool-v3"
     assert entry["input_tokens"] == 1000 and entry["output_tokens"] == 800
     assert entry["cost_estimate"] == "0.00336"
     assert entry["cumulative_calls"] == 1
