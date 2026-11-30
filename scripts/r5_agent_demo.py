@@ -224,7 +224,7 @@ def _live(arguments: argparse.Namespace) -> int:
     from commerceops.infrastructure.p204_token_counter import VerifiedTextCounter
 
     key = SecretStr(arguments.key_file.read_text().strip())
-    registry = support.default_tools()
+    registry = support.live_tools()
     catalog = registry.model_catalog()
     context = support.context()
     counter = VerifiedTextCounter()
