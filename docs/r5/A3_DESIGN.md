@@ -246,6 +246,9 @@ U-01 第六窗口已签（2026-11-30T12:30–13:30Z，北京时间 11-30 20:30�
   （不一致 → `SHOP_MISMATCH` → `invalid_response`，跨店负例在测试中）。
 - 时区/日期边界（审查 P2-11）：数据源与窗口构造统一经 `shop_timezone`（非法 → 固定码
   `INVALID_TIMEZONE`）；`period_to=date.max` 无法加一天时以当日最后一刻收口，不溢出。
+- live 演示注册表（`support.live_tools()`）使用 COMPLETE 利润源，并在端口层把 M3 夹具 SKU
+  （`sku/shop-a/100/p` 等）别名为 R5 金标键（`shop-a/sku-a1` 等）后再计算、结果映射回请求键；
+  产品 contracts/tools 零改动，离线/默认路径（`default_tools()`）语义不变（仍 PARTIAL）。
 - `reports.read` 已注册但依赖服务端既有报告读取端口；离线演示未接线，调用会得到
   `invalid_response`（fail-closed），不影响其余工具。
 
