@@ -687,3 +687,39 @@ exit: 0
 1. 第四窗口真实预检须 S0 以签署 grant（绑定新 SHA + `r5-agent-tool-v2`）与真实 key/pricing 执行。
 2. A5 外部 4 条 blocking 待 S0/A5 处理。
 3. `r5-a3-review` 对 `cf138cb..da1c3ee` 的增量复核待执行。
+
+---
+
+## 15. 当日加签窗口常量（受测 SHA `76ac6c0`）
+
+**受测 SHA**：`76ac6c0381688e588cfb69f9a35fb22a8208ad35`（tree `0a08cd652e051118456740284e6dcb467ed14c1b`，分支同上）
+**增量**：`e31d384..76ac6c0`（1 个提交）。**证据补录提交**：本文件所在提交（仅本文档）。
+**背景**：用户决定当日执行，窗口改为北京时间 2026-11-30 17:30–18:30（UTC 09:30–10:30Z）。
+
+### 15.1 变更
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-11-30T09:30/10:30Z`；其他逻辑零改动。
+- 测试 fixtures：INSIDE=11-30T10:00Z、AFTER=11-30T11:00Z、outside=11-30T12:00Z；
+  `test_tool_calls_adapter` moments 10:00/11:00Z。BEFORE 仍 11-28（早于窗口）。
+- `A3_DESIGN` 窗口文案更新为第五窗口（当日加签）。
+
+### 15.2 预检原样输出（临时 fixture；不读真实 key）
+```
+status: READY / window: NOT_OPEN / key_read: false / actual_provider_requests: 0 / exit: 0
+checks: grant/tools/prompt_version/ledger/ledger_path/key_file/key_permissions/
+        key_owner/key_size/pricing_file/pricing_permissions/pricing_schema 全部 ok=true
+```
+`U01_WINDOW_MISMATCH` 消失（当时 08:15Z，窗口未开）。
+
+### 15.3 Gate（绑定 76ac6c0）
+| 项 | 结果 |
+|---|---|
+| `pytest tests/r5 -m offline -q` | **209 passed / 8 deselected**，1.21s |
+| 受影响文件（preflight/adapter/ledger） | 47 passed，2.67s |
+| M3 询单回归（7 文件） | **98 passed**，2.31s |
+| `ruff check` / `ruff format --check` / `mypy` | 0/0/0（661 文件） |
+
+失败：无新增；全量 offline 本轮未重跑（时间优先，按 S0 指示），tzdata/A5 外部两项为已知既有。
+
+### 15.4 改动（4 文件）
+`tool_ledger.py`、`tests/r5/agent/{test_g5_preflight,test_tool_calls_adapter}.py`、`A3_DESIGN.md`。
+零真实调用、未读 key、未 push。
