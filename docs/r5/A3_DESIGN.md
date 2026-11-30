@@ -232,6 +232,9 @@ U-01 第五窗口已签（2026-11-30T09:30–10:30Z，北京时间 11-30 17:30�
 
 - 域词表：`profit`、`orders`、`inventory`、`catalog`、`reports`；跨域 Gate 统计
   “利润/订单/库存”三域中的任两域（可跨 R5 与 M3 两类注册表工具）。
+- R5 商品身份 `SkuKey`（批 6 起）：`^[a-z0-9][a-z0-9-]{0,31}(/[a-z0-9][a-z0-9._-]{0,63}){1,7}$`，
+  总长 ≤128 且拒绝空白/控制字符（AfterValidator）；旧的两段键保持有效，同时接受 M3 夹具的
+  多段键（如 `sku/shop-a/100/p`）。`SkuLabel` 与 M3 契约不变。
 - R5 商品身份（`sku_key = shop/sku`）与 commerce-v1 的 `sku/<shop>/<id>/p` 是两套命名空间；
   A-min **不做**跨源 SKU 联接。A3 自建一份手写合成 commerce 夹具（`tests/fixtures/r5/agent/commerce-v1`，
   两商品/两库存/两订单，CNY，`Asia/Taipei`）供 M3 只读工具使用；
