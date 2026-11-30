@@ -2,12 +2,13 @@
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from commerceops.application.commerce.contracts import Timezone as CommerceTimezone
 from commerceops.application.commerce.readonly_inquiry_contracts import (
@@ -216,10 +217,21 @@ class ToolRequest(Strict):
 AGENT_CHOICE: TypeAdapter[ToolRequest | Final] = TypeAdapter(
     Annotated[ToolRequest | Final, Field(discriminator="kind")]
 )
+# 有界容忍：仅接受整段（strip 后）纯 JSON，或恰好一层 ```json 围栏且块外无其他字符。
+FENCE_PATTERN = re.compile(r"^```json\n(.*)\n```$", re.DOTALL)
+EXCERPT_LIMIT = 2048
+
+
+def _json_text(raw: str) -> str:
+    text = raw.strip()
+    matched = FENCE_PATTERN.fullmatch(text)
+    if matched is not None:
+        text = matched.group(1).strip()
+    return text
 
 
 def parse_agent_choice(raw: str) -> ToolRequest | Final:
-    """严格解析模型输出：限长、拒绝重复键、按 kind 判别。"""
+    """严格解析模型输出：限长、拒绝重复键、单层 json 围栏容忍、按 kind 判别。"""
 
     def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
         result: dict[str, object] = {}
@@ -231,8 +243,32 @@ def parse_agent_choice(raw: str) -> ToolRequest | Final:
 
     if len(raw.encode()) > 65_536:
         raise ValueError("RESPONSE_TOO_LARGE")
-    json.loads(raw, object_pairs_hook=unique)
-    return AGENT_CHOICE.validate_json(raw)
+    text = _json_text(raw)
+    json.loads(text, object_pairs_hook=unique)
+    return AGENT_CHOICE.validate_json(text)
+
+
+@dataclass(frozen=True)
+class ParseFailure:
+    """解析失败的有界证据：纯数据，不含 traceback/密钥/提示词。"""
+
+    excerpt: str
+    error: str
+
+
+def parse_failure(raw: str, exc: Exception) -> ParseFailure:
+    excerpt = raw[:EXCERPT_LIMIT]
+    if isinstance(exc, ValidationError):
+        parts = [
+            f"{error.get('type')}@{'.'.join(str(part) for part in error.get('loc', ()))}"
+            for error in exc.errors()[:9]
+        ]
+        error = "; ".join(parts)[:512] or "VALIDATION_ERROR"
+    elif isinstance(exc, json.JSONDecodeError):
+        error = f"JSONDecodeError: line {exc.lineno} column {exc.colno}"
+    else:
+        error = f"{type(exc).__name__}: {str(exc)[:256]}"
+    return ParseFailure(excerpt=excerpt, error=error)
 
 
 class ProfitFact(Strict):

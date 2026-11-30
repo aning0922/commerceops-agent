@@ -34,6 +34,7 @@ from commerceops.application.r5.agent.contracts import (
     AgentStatus,
     AgentTrace,
     ModelPortError,
+    ParseFailure,
     ProfitCall,
     ProfitFact,
     ProfitResult,
@@ -42,6 +43,7 @@ from commerceops.application.r5.agent.contracts import (
     ToolSummary,
     canonical_call,
     parse_agent_choice,
+    parse_failure,
     summarize,
 )
 from commerceops.application.r5.agent.registry import ToolRegistry
@@ -144,6 +146,7 @@ async def run_turn(
     limits: TurnLimits = CONTRACT_LIMITS,
     clock: Callable[[], float] = monotonic,
     on_choice: Callable[[ToolRequest | Final], None] | None = None,
+    diagnostics: Callable[[ParseFailure], None] | None = None,
 ) -> AgentOutcome:
     start = clock()
     deadline = start + limits.deadline_seconds
@@ -262,7 +265,13 @@ async def run_turn(
                 raise Stop(status, reason) from None
             try:
                 choice = parse_agent_choice(raw)
-            except ValueError:
+            except Exception as exc:
+                # 解析失败只带出有界证据（≤2048 字符摘录+错误摘要），不写文件。
+                if diagnostics is not None:
+                    try:
+                        diagnostics(parse_failure(raw, exc))
+                    except Exception:
+                        observer_error = observer_error or "CALLBACK_ERROR"
                 raise Stop("invalid_response", "invalid_response.parse") from None
             if on_choice is not None:
                 # 只暴露已解析的选择（不传 context/原始文本/提示词）；回调异常

@@ -27,6 +27,7 @@ from commerceops.adapters.model_explanation.tool_ledger import (
 from commerceops.application.commerce.readonly_inquiry_contracts import Final, ReadResult
 from commerceops.application.r5.agent.contracts import (
     AgentResult,
+    ParseFailure,
     ProfitResult,
     ToolRequest,
 )
@@ -123,6 +124,7 @@ def run(scenario: str) -> dict[str, Any]:
         ],
         "budget": result.budget.model_dump(mode="json"),
         "facts": _facts(result),
+        "parse_failure": None,
     }
 
 
@@ -139,6 +141,10 @@ def _sanitized_preview(value: Any, *, items: int = 20, text: int = 200) -> Any:
     if isinstance(value, str):
         return value[:text]
     return value
+
+
+def _failure_payload(failure: ParseFailure) -> dict[str, str]:
+    return {"excerpt": failure.excerpt, "error": failure.error}
 
 
 def _first_choice(choice: ToolRequest | Final) -> dict[str, Any]:
@@ -248,6 +254,13 @@ def _live(arguments: argparse.Namespace) -> int:
         if first is None:
             first = _first_choice(choice)
 
+    parse_failure: dict[str, str] | None = None
+
+    def capture_parse_failure(failure: ParseFailure) -> None:
+        nonlocal parse_failure
+        if parse_failure is None:
+            parse_failure = _failure_payload(failure)
+
     outcome = asyncio.run(
         run_turn(
             context,
@@ -257,6 +270,7 @@ def _live(arguments: argparse.Namespace) -> int:
             run_id=uuid5(NAMESPACE_URL, f"r5-g5-live/{grant.window_id}/{now.isoformat()}"),
             limits=CONTRACT_LIMITS,
             on_choice=capture,
+            diagnostics=capture_parse_failure,
         )
     )
     result = AgentResult.from_agent_outcome(outcome)
@@ -268,6 +282,7 @@ def _live(arguments: argparse.Namespace) -> int:
             "stop_reason": result.stop_reason,
             "observer_error": result.observer_error,
             "first_choice": first,
+            "parse_failure": parse_failure,
             "result": result.model_dump(mode="json"),
             "calls": [
                 {
