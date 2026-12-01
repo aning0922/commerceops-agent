@@ -99,6 +99,7 @@
      `invalid_response.model_port.MODEL_PROFILE_DENIED`、
      `invalid_response.model_port.MODEL_UNAVAILABLE`、
      `invalid_response.model_port.MODEL_INVALID`、
+     `invalid_response.model_port.MODEL_INPUT_LIMIT`、
      `invalid_response.model_port.ADMISSION_FAILED`、
      `invalid_response.choice_kind`、`invalid_response.based_on`、`invalid_response.profit_period`、
      `invalid_response.evidence_duplicate`、`invalid_response.claims_mismatch`、
