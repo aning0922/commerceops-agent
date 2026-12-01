@@ -2,8 +2,9 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -21,9 +22,12 @@ from commerceops.application.commerce.readonly_inquiry_contracts import (
     Window,
 )
 from commerceops.application.model_explanation.contracts import (
+    MAX_INPUT,
+    MAX_OUTPUT,
     MODEL,
     BudgetRequest,
     Message,
+    Pricing,
     Reservation,
 )
 from commerceops.application.r5.agent.contracts import (
@@ -33,6 +37,7 @@ from commerceops.application.r5.agent.contracts import (
     ToolSummary,
     summarize,
 )
+from commerceops.application.r5.agent.loop import run_turn
 from commerceops.infrastructure.p204_token_counter import (
     API_MARGIN,
     MAX_VISIBLE_BYTES,
@@ -127,6 +132,8 @@ def test_four_summary_worst_case_counts(counter: VerifiedTextCounter) -> None:
 
     assert result.evidence == "verified_tokenizer"
     assert result.input_tokens > 4096 + API_MARGIN  # 旧的 4096 上限已不足以容纳该形状
+    # A3-I1：剖面最大提示的 count 必须 ≤ MAX_INPUT（15360 = 14336 + 1024）。
+    assert result.input_tokens <= MAX_INPUT
     assert f"byte{MAX_VISIBLE_BYTES}" in result.tokenizer_version
     payload_bytes = len(counter.render(messages).encode())
     expected_tokens = payload_bytes + API_MARGIN
@@ -198,3 +205,53 @@ def test_unavailable_maps_to_distinct_port_code() -> None:
     with pytest.raises(ModelPortError) as caught:
         asyncio.run(adapter.choose(support.context(), ()))
     assert caught.value.code == "MODEL_UNAVAILABLE"
+
+
+class _FixedCounter:
+    def __init__(self, tokens: int) -> None:
+        self.tokens = tokens
+
+    def count(self, messages: tuple[Message, ...], *, model: str) -> object:
+        from commerceops.application.model_explanation.contracts import TokenCount
+
+        return TokenCount(self.tokens, model, "counter-test-v1", "offline_stub")
+
+
+class _AdapterChooser:
+    evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"
+
+    def __init__(self, adapter: ToolCallModelAdapter) -> None:
+        self.adapter = adapter
+
+    async def choose(self, context: Any, results: Any) -> str:
+        return await self.adapter.choose(context, results)
+
+
+def test_over_max_input_maps_to_model_input_limit() -> None:
+    """A3-I2：输入 tokens 超 MAX_INPUT 单独成码，不再落 MODEL_INVALID。"""
+
+    adapter = _adapter(token_counter=_FixedCounter(MAX_INPUT + 1))
+    with pytest.raises(ModelPortError) as caught:
+        asyncio.run(adapter.choose(support.context(), ()))
+    assert caught.value.code == "MODEL_INPUT_LIMIT"
+
+    outcome = asyncio.run(
+        run_turn(
+            support.context(),
+            _AdapterChooser(adapter),
+            support.AllowIdentity(),
+            support.default_tools(),
+            run_id=support.RUN_ID,
+        )
+    )
+    assert outcome.status == "invalid_response"
+    assert outcome.stop_reason == "invalid_response.model_port.MODEL_INPUT_LIMIT"
+
+
+def test_three_call_upper_bound_fits_the_stage_budget() -> None:
+    """A3-I3：3 次调用上界 3×(15360×0.30 + 800×1.20)/1e6 = 0.016704 < 0.10。"""
+
+    price = Pricing("ds-v41-peak-20261010", Decimal("0.30"), Decimal("1.20"))
+    per_call = price.cost(MAX_INPUT, MAX_OUTPUT)
+    assert per_call == Decimal("0.005568")
+    assert per_call * 3 < Decimal("0.10")

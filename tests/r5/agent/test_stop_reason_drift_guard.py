@@ -45,6 +45,7 @@ REGISTERED: dict[str, tuple[str, bool]] = {
     "invalid_response.model_port.MODEL_PROFILE_DENIED": ("invalid_response", False),
     "invalid_response.model_port.MODEL_UNAVAILABLE": ("invalid_response", False),
     "invalid_response.model_port.MODEL_INVALID": ("invalid_response", False),
+    "invalid_response.model_port.MODEL_INPUT_LIMIT": ("invalid_response", False),
     "invalid_response.model_port.ADMISSION_FAILED": ("invalid_response", False),
     "invalid_response.based_on": ("invalid_response", False),
     "invalid_response.profit_period": ("invalid_response", False),
