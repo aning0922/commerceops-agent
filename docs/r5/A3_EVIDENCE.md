@@ -1089,3 +1089,68 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
   key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
 - Gate：`tests/r5` 247 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
   ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 26. MAX_INPUT 对齐与 MODEL_INPUT_LIMIT（批 11，受测 SHA `b1c7e64`）
+
+**受测 SHA**：`b1c7e64508ed0f6faa8a50df84fbf9c4d5e33dfb`（tree `e54f158734af0dacb4ea9e914261c5a08dcbb125`，分支同上）
+**增量**：`73a9e8a..b1c7e64`（3 个提交）。**证据补录提交**：本文件所在提交。
+**授权**：批 11 MAX_INPUT 补充单（覆盖 `application/model_explanation/contracts.py` 及其测试）。
+**背景**：窗口 10 已跨域达成（profit+inventory，2 工具、19 行），但第 3 轮提示实测
+**8098 tokens > MAX_INPUT=8000**（超 98），adapter 在 reserve 前拒绝、无第 3 条 ledger。
+
+### 26.1 变更
+
+- `MAX_INPUT` 8000 → **15360**（= `MAX_VISIBLE_BYTES` 14336 + `API_MARGIN` 1024），
+  保持“剖面最大提示的 count ≤ MAX_INPUT”不变式；`MAX_OUTPUT`（800）、`MAX_VISIBLE_BYTES`、
+  tokenizer 资产零改动。
+- `tool_calls`：`input_tokens > MAX_INPUT` 单独 `ModelPortError("MODEL_INPUT_LIMIT")`
+  （count 形状类错误仍 `MODEL_INVALID`）；loop 映射为
+  `invalid_response.model_port.MODEL_INPUT_LIMIT`，漂移守卫已登记。
+
+### 26.2 实测对照
+
+| 项 | 窗口 10（f604745） | 本批（b1c7e64） |
+|---|---|---|
+| 第 3 轮提示 tokens | 8098（visible 7074 + margin 1024） | ≤ 15360（剖面最大 ≤14336+1024） |
+| MAX_INPUT | 8000 → 拒绝（MODEL_INVALID） | 15360 → 通过 |
+| 超限端口码 | 折叠为 MODEL_INVALID | `MODEL_INPUT_LIMIT` |
+| 3 次调用成本上界 | — | 3×(15360×0.30 + 800×1.20)/1e6 = **$0.016704** < $0.10/stage |
+
+### 26.3 端口码矩阵（新增行）
+
+| 端口码 | status | stop_reason |
+|---|---|---|
+| MODEL_INPUT_LIMIT | invalid_response | `invalid_response.model_port.MODEL_INPUT_LIMIT` |
+
+其余 7 码与 fallback 同批 9，不变。
+
+### 26.4 Gate（均绑定 b1c7e64）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-I1/I2/I3 剖面 | `uv run --frozen python -m pytest tests/r5/agent/test_token_profile.py -m offline -q` | 0 | 8 passed | 0.46s |
+| 原因码/守卫 | `… tests/r5/agent/test_stop_reasons.py tests/r5/agent/test_stop_reason_drift_guard.py -m offline -q` | 0 | 46 passed | 0.34s |
+| P204 + 解释器边界 | `… tests/test_p204_tokens_routing.py tests/test_model_explanation.py tests/test_model_explanation_prompt_version.py -m offline -q` | 0 | 220 passed | 23.54s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 250 passed / 8 deselected | 1.34s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.34s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4995 passed / **2 failed** / 784 deselected | 1081.62s（18:01；08:05:19→08:23:22Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② A5 分支外部历史扫描失配（A3 blocking=0）。
+
+### 26.5 改动（10 文件）
+
+`application/model_explanation/contracts.py`、`adapters/model_explanation/tool_calls.py`、
+`application/r5/agent/{contracts,loop}.py`、
+`tests/r5/agent/{test_token_profile,test_stop_reasons,test_stop_reason_drift_guard}.py`、
+`tests/test_model_explanation.py`、`tests/test_model_explanation_prompt_version.py`、`docs/r5/A3_DESIGN.md`。
+未改：`MAX_VISIBLE_BYTES`/`MAX_OUTPUT`/tokenizer 资产、prompt（v4）、工具集、loop 逻辑、预算、M3/frontend/CI/锁、`deepseek.py`。
+
+### 26.6 未解决项
+
+1. 窗口 11 须复核通过后另签（候选今天 17:30–18:30 或明天 10:00–11:00，待用户确认；新 SHA + v4 grant）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `73a9e8a..b1c7e64` 的增量复核待执行。
