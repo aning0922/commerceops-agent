@@ -171,6 +171,7 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
   provider 原生 `tool_calls` 字段被既有解析器拒绝，模型必须输出 JSON 信封。
 - 输出上限：A3 工具适配器使用 `MAX_OUTPUT=2048`；P204 解释/路由适配器固定
   `EXPLANATION_MAX_OUTPUT=800`，与其持久预算合同（8000/800）一致，不随 A3 上限变化。
+  共享 `parse_response` 以 `max_output` 参数区分两条路径（默认 2048，P204 显式传 800）。
   provider `finish_reason=length` → `ModelPortError("MODEL_OUTPUT_LIMIT")`，不再落
   `MODEL_INVALID`。
 - 发送前经 `Admission.reserve`（同 M3 预算纪律）；请求体与既有解释器同形
