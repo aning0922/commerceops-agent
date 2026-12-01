@@ -44,7 +44,7 @@ def _payload(name: str, args: dict[str, object]) -> str:
 
 
 def test_signed_tool_mapping_is_exact() -> None:
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v3"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v4"
     assert MODEL_TOOL_MAP == {
         "get_product_identity": "commerce.read_products",
         "get_orders_summary": "commerce.read_orders",
@@ -177,6 +177,11 @@ def test_system_prompt_states_contract_bounds() -> None:
     assert "订单窗口必须在上下文 " in SYSTEM_PROMPT
     assert "所有窗口合计跨度 ≤30 天" in SYSTEM_PROMPT
     assert "SKU 使用上下文 initial_skus" in SYSTEM_PROMPT
+    assert (
+        "若问题涉及多个业务域（例如利润与库存），必须对每个涉及的域分别调用工具后再输出 final"
+        in SYSTEM_PROMPT
+    )
+    assert "final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final" in SYSTEM_PROMPT
     from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
 
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v3"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v4"

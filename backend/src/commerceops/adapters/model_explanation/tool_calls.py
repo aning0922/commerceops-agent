@@ -65,6 +65,8 @@ SYSTEM_PROMPT = (
     "datetime 必须带时区偏移（如 +00:00）；订单窗口必须在上下文 "
     "period_from–period_to 内，所有窗口合计跨度 ≤30 天；"
     "SKU 使用上下文 initial_skus。"
+    "若问题涉及多个业务域（例如利润与库存），必须对每个涉及的域分别调用工具后再输出 final；"
+    "final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final。"
 )
 
 
