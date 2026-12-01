@@ -1169,3 +1169,49 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
   key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
 - Gate：`tests/r5` 250 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
   ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 28. 问题去歧义与 prompt v5（批 12，受测 SHA `6795f40`）
+
+**受测 SHA**：`6795f407555f0e3e70c2ca826cb8b0694ac329b9`（tree `43724966e7e77b8eda5a74416f888457a8f224f5`，分支同上）
+**增量**：`e6de6a4..6795f40`（2 个提交：`a44ca80`→`6795f40`）。**证据补录提交**：本文件所在提交。
+**背景**：窗口 11 同一提示两次运行首轮选择不同（窗口 10 选 10 月、窗口 11 选 9 月）；
+问题“比较上月利润与库存”歧义，模型把“上月”解释为期间外月份，被 `invalid_response.profit_period` 拒绝。
+
+### 28.1 变更
+
+- 默认问题（`support.context().question`）：`"比较上月利润与库存"`
+  → **`"分析 2026-10 期间的利润与库存状况"`**（显式锚定期间，无“上月/本月”）。
+- prompt v5：`TOOLS_PROMPT_VERSION = "r5-agent-tool-v5"`；SYSTEM_PROMPT 新增：
+  “所有时间参数必须落在 context 的 `period_from`–`period_to` 内；
+  不要把“上月/本月”等相对说法解释为期间外的月份。”
+- 其他 prompt 内容、loop 校验、工具、上限零改动。
+
+### 28.2 Gate（均绑定 6795f40）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| 问题/prompt v5 | `uv run --frozen python -m pytest tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 11 passed | 0.22s |
+| 台账版本期望 | `… tests/r5/agent/test_g5_ledger.py -m offline -q` | 0 | 17 passed | 0.20s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 251 passed / 8 deselected | 1.69s |
+| P2 计数回归 | `… tests/test_p204_tokens_routing.py -m offline -q` | 0 | 105 passed | 2.06s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.56s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4996 passed / **2 failed** / 784 deselected | 1081.09s（12:07:53→12:25:56Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② A5 分支外部历史扫描失配（A3 blocking=0）。
+离线 `--scenario cross-domain` 逐字段不变（问题文本变化不影响 stub 轨迹）。
+
+### 28.3 改动（6 文件）
+
+`tests/r5/agent/support.py`、`adapters/model_explanation/{tool_ledger,tool_calls}.py`、
+`tests/r5/agent/{test_model_tools,test_g5_ledger}.py`、`docs/r5/A3_DESIGN.md`。
+未改：loop 校验/工具/上限/prompt 其他部分/M3/frontend/CI/锁、`deepseek.py`。零真实调用、未 push。
+
+### 28.4 未解决项
+
+1. 窗口 12 须复核通过后另签（候选今晚 21:30–22:30 或明天 10:00–11:00，待用户确认；新 SHA + v5 grant）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `e6de6a4..6795f40` 的增量复核待执行。
