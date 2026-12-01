@@ -946,3 +946,72 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
   key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
 - Gate：`tests/r5` 238 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
   ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 22. tokenizer 可见上限扩大与端口码细化（批 9，受测 SHA `fd9e693`）
+
+**受测 SHA**：`fd9e6933e334635d047a71b0c0073b1876b33fa0`（tree `30389a482aad82c8c2ebb978ee34652e9184cb16`，分支同上）
+**增量**：`c7300e1..fd9e693`（3 个提交；`4dd8174`/`57470f4`/`fd9e693`）。
+这三段为同一内容的**本地未发布重建**（旧 `743234a`/`dc68079`/`7ba901f`）：唯一差异是
+`test_token_profile.py` 末行断言换行重排以避开 `generic-api-key` 熵规则误报；工作树内容除该
+4 行重排外逐字节一致（`git diff 7ba901f fd9e693` 仅 1 文件 +4/−2）。未强推、未改已发布历史。
+**证据补录提交**：本文件所在提交。
+**授权**：批 9 token-profile 补充单（覆盖 `p204_token_counter.py` 及其测试）。
+
+### 22.1 最坏字节实测与上限
+
+- 真实夹具构造：上下文（`initial_skus` 20 项）+ 4 个可见工具目录 + 4 份摘要
+  （inventory 4 facts / orders 6 / profit 7 / products 0）。
+- `build_tool_messages`：system **1005 B**，user **8014 B**；按官方 chat 模板渲染
+  **9099 B**（含 BOS/markers/Assistant/END_THINK）。
+- 取值：`max(8192, ceil(9099 × 1.5)) = 13649` → 取整到 **14336 B**（≤16384，约 1.58×实测）；
+  `COUNT_VERSION = dsv41-2cba9e42-chat-byte14336-margin1024-v2`；`API_MARGIN=1024` 逻辑不变；
+  tokenizer 资产/哈希/encode 校验零改动。
+- 已知边界：4 万级更大提示仍受 `MAX_PROMPT_BYTES=48KB` 与结果 facts 上限约束（未放宽）。
+
+### 22.2 端口码矩阵（状态不变，仅 reason 变细）
+
+| 端口码 | status | stop_reason |
+|---|---|---|
+| MODEL_TIMEOUT | timeout | `timeout.model_port.MODEL_TIMEOUT` |
+| U01_NOT_EFFECTIVE | access_denied | `access_denied.model_port.U01_NOT_EFFECTIVE` |
+| MODEL_BUDGET_DENIED | budget_exceeded | `budget_exceeded.model_port.MODEL_BUDGET_DENIED` |
+| MODEL_PROFILE_DENIED | invalid_response | `invalid_response.model_port.MODEL_PROFILE_DENIED` |
+| MODEL_UNAVAILABLE | invalid_response | `invalid_response.model_port.MODEL_UNAVAILABLE` |
+| MODEL_INVALID | invalid_response | `invalid_response.model_port.MODEL_INVALID` |
+| ADMISSION_FAILED | invalid_response | `invalid_response.model_port.ADMISSION_FAILED` |
+| 其他（固定 fallback） | invalid_response | `invalid_response.model_port.MODEL_INVALID` |
+
+`AgentStatus` 词表不变；漂移守卫登记更新（旧四个泛化码移除，新增 7 个细分码，防御集合不变）。
+
+### 22.3 Gate（均绑定 fd9e693）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-T1/T2 剖面 | `uv run --frozen python -m pytest tests/r5/agent/test_token_profile.py -m offline -q` | 0 | 6 passed | 0.42s |
+| A3-T3 原因码 | `… tests/r5/agent/test_stop_reasons.py tests/r5/agent/test_stop_reason_drift_guard.py -m offline -q` | 0 | 45 passed | 0.34s |
+| P2 计数回归 | `… tests/test_p204_tokens_routing.py -m offline -q` | 0 | 105 passed | 1.97s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 247 passed / 8 deselected | 1.32s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 4.22s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4992 passed / **2 failed** / 784 deselected | 1064.67s（17:44；02:28:46→02:46:30Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 22.4 改动（9 文件）
+
+`infrastructure/p204_token_counter.py`（上限/版本）、`adapters/model_explanation/tool_calls.py`（独立码）、
+`application/r5/agent/{contracts,loop}.py`（码集/理由表）、
+`tests/r5/agent/{test_token_profile.py(新),test_stop_reasons.py,test_stop_reason_drift_guard.py}`、
+`tests/test_p204_tokens_routing.py`、`docs/r5/A3_DESIGN.md`。
+未改：tokenizer 资产/哈希、MAX_INPUT/MAX_OUTPUT、prompt 内容/版本（v3）、其他上限、M3/迁移/frontend/CI/锁、`deepseek.py`。
+
+### 22.5 未解决项
+
+1. 窗口 9 须复核通过后另签（新时间 + 新 SHA + v3 grant）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `c7300e1..fd9e693` 的增量复核待执行。
