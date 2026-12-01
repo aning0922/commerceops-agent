@@ -1015,3 +1015,18 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
 1. 窗口 9 须复核通过后另签（新时间 + 新 SHA + v3 grant）。
 2. A5 外部 4 条 blocking 待 S0/A5 处理。
 3. `r5-a3-review` 对 `c7300e1..fd9e693` 的增量复核待执行。
+
+---
+
+## 23. 第九窗口常量（受测 SHA `c3d30bd`）
+
+**受测 SHA**：`c3d30bd3b866231ecdbbff749648ad81a98919b4`（tree `4671d6bf488f14f20f601888458aa8569d6eedc3`，分支同上）
+**增量**：`31fb589..c3d30bd`（1 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-01 14:30–15:30 = UTC 06:30–07:30Z（第九窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T06:30/07:30Z`；其他逻辑零改动（批 9 的 14336 上限、端口码、prompt v3 保持不变）。
+- 测试 fixtures：INSIDE=07:00Z、AFTER=08:00Z、outside=09:00Z；BEFORE 仍 11-28。
+- 新签署 grant `~/.config/commerceops/r5-g5-grant-20261201c.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 247 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
+  ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
