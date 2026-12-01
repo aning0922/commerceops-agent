@@ -1236,7 +1236,7 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
 ## 30. 批 13：输出上限 2048 与截断端口码（受测 SHA `da7c2fd`）
 
 **受测 SHA**：`da7c2fd0954205f71774f1758c122b7fdefe34e8`（tree `24b8e05980d3cdf748b238edc8839ce6a8a93af3`，分支同上）
-**增量**：`8b3cd89..da7c2fd`（5 个提交）。**证据补录提交**：本文件所在提交（尖端 `271fb46` 仅设计文档）。
+**增量**：`8b3cd89..da7c2fd`（5 个提交）。**证据补录提交**：本文件所在提交（仅本文件）；此前 `271fb46` 仅设计文档。
 **授权**：`CONSTRUCTION_AUTHORIZATION_ADDENDUM_A3_OUTPUT_LIMIT_2026-12-01.md`（APPROVED）。
 
 ### 30.1 改动
