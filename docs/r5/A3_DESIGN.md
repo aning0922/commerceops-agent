@@ -100,6 +100,7 @@
      `invalid_response.model_port.MODEL_UNAVAILABLE`、
      `invalid_response.model_port.MODEL_INVALID`、
      `invalid_response.model_port.MODEL_INPUT_LIMIT`、
+     `invalid_response.model_port.MODEL_OUTPUT_LIMIT`、
      `invalid_response.model_port.ADMISSION_FAILED`、
      `invalid_response.choice_kind`、`invalid_response.based_on`、`invalid_response.profit_period`、
      `invalid_response.evidence_duplicate`、`invalid_response.claims_mismatch`、
@@ -165,11 +166,15 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
 - **U-01 闸门**：live 构造必须提供 `U01Grant` 且当前时刻在窗口内，否则 `U01NotEffective`；
   每次 `choose` 前再次检查窗口（窗口过期 → `U01_NOT_EFFECTIVE`）。
   离线探针仅允许显式 `httpx.MockTransport`，标注 `offline_stub`，从不构造真实传输。
-- 不读取任何环境变量或密钥文件；凭据只由调用方以 `SecretStr` 注入；`deepseek.py` 未改，
-  复用其 `parse_response`/`remaining`/`safe_label` 与 `MAX_INPUT`/`MAX_OUTPUT` 校验；
+- 不读取任何环境变量或密钥文件；凭据只由调用方以 `SecretStr` 注入；复用
+  `deepseek.py` 的 `parse_response`/`remaining`/`safe_label` 与 `MAX_INPUT` 校验；
   provider 原生 `tool_calls` 字段被既有解析器拒绝，模型必须输出 JSON 信封。
+- 输出上限：A3 工具适配器使用 `MAX_OUTPUT=2048`；P204 解释/路由适配器固定
+  `EXPLANATION_MAX_OUTPUT=800`，与其持久预算合同（8000/800）一致，不随 A3 上限变化。
+  provider `finish_reason=length` → `ModelPortError("MODEL_OUTPUT_LIMIT")`，不再落
+  `MODEL_INVALID`。
 - 发送前经 `Admission.reserve`（同 M3 预算纪律）；请求体与既有解释器同形
-  （固定模型、`thinking disabled`、`stream=false`、`json_object`、`max_tokens=800`）。
+  （固定模型、`thinking disabled`、`stream=false`、`json_object`、`max_tokens=2048`）。
 - prompt 版本固定 `r5-agent-tool-v5`（批 12：新增时间参数必须落在 context 期间内、
   不得把“上月/本月”解释为期间外月份；旧 v1–v4 grant 预期 mismatch，换窗换版须新签 grant）；
   目录与结果摘要序列化限长 48 KB。
