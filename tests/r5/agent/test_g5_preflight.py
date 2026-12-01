@@ -27,8 +27,8 @@ from tests.r5.agent import g5_support
 
 pytestmark = pytest.mark.offline
 BEFORE = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
-INSIDE = datetime(2026, 12, 1, 14, 35, tzinfo=UTC)
-AFTER = datetime(2026, 12, 1, 15, 35, tzinfo=UTC)
+INSIDE = datetime(2026, 12, 1, 14, 45, tzinfo=UTC)
+AFTER = datetime(2026, 12, 1, 15, 45, tzinfo=UTC)
 
 
 class _FakeDatetime:
