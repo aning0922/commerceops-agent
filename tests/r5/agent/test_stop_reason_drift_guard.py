@@ -19,10 +19,10 @@ GUARD_FILE = Path(__file__).resolve()
 REGISTERED: dict[str, tuple[str, bool]] = {
     "timeout.before_operation": ("timeout", False),
     "timeout.after_operation": ("timeout", False),
-    "timeout.model_port": ("timeout", False),
+    "timeout.model_port.MODEL_TIMEOUT": ("timeout", False),
     "timeout.exception": ("timeout", False),
     "access_denied.identity": ("access_denied", False),
-    "access_denied.model_port": ("access_denied", False),
+    "access_denied.model_port.U01_NOT_EFFECTIVE": ("access_denied", False),
     "budget.skus": ("budget_exceeded", False),
     "budget.window_span": ("budget_exceeded", False),
     "budget.model_calls": ("budget_exceeded", False),
@@ -32,7 +32,7 @@ REGISTERED: dict[str, tuple[str, bool]] = {
     "budget.tool_capacity": ("budget_exceeded", False),
     "budget.rows_per_call": ("budget_exceeded", False),
     "budget.rows_total": ("budget_exceeded", False),
-    "budget.provider_denied": ("budget_exceeded", False),
+    "budget_exceeded.model_port.MODEL_BUDGET_DENIED": ("budget_exceeded", False),
     "budget.loop_exhausted": ("budget_exceeded", True),
     "tool_denied.registry": ("tool_denied", False),
     "source_incomplete.result": ("source_incomplete", False),
@@ -42,7 +42,10 @@ REGISTERED: dict[str, tuple[str, bool]] = {
     "invalid_response.parse": ("invalid_response", False),
     "invalid_response.unexpected": ("invalid_response", False),
     "invalid_response.choice_kind": ("invalid_response", True),
-    "invalid_response.model_port": ("invalid_response", False),
+    "invalid_response.model_port.MODEL_PROFILE_DENIED": ("invalid_response", False),
+    "invalid_response.model_port.MODEL_UNAVAILABLE": ("invalid_response", False),
+    "invalid_response.model_port.MODEL_INVALID": ("invalid_response", False),
+    "invalid_response.model_port.ADMISSION_FAILED": ("invalid_response", False),
     "invalid_response.based_on": ("invalid_response", False),
     "invalid_response.profit_period": ("invalid_response", False),
     "invalid_response.evidence_duplicate": ("invalid_response", False),
@@ -68,7 +71,10 @@ def _stop_sites() -> dict[str, str]:
 
     def add(reason: object, status: object) -> None:
         assert isinstance(reason, str) and isinstance(status, str)
-        assert reason not in sites, reason
+        if reason in sites:
+            # 常量表与回退可能给出同一码：值必须一致。
+            assert sites[reason] == status, reason
+            return
         sites[reason] = status
 
     for node in ast.walk(tree):

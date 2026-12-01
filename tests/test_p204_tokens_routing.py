@@ -41,7 +41,7 @@ def test_official_two_message_chat_profile(counter: VerifiedTextCounter, text: s
 
 
 @pytest.mark.parametrize(
-    "text", ["<think>", "</think>", "<｜User｜>", "｜DSML｜", "<｜deepseek_image｜>", "x" * 5000]
+    "text", ["<think>", "</think>", "<｜User｜>", "｜DSML｜", "<｜deepseek_image｜>", "x" * 15000]
 )
 def test_literal_and_size_fail_closed(counter: VerifiedTextCounter, text: str) -> None:
     with pytest.raises(ValueError):

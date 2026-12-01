@@ -366,7 +366,11 @@ def test_budget_window_span() -> None:
 
 def test_budget_provider_denied() -> None:
     outcome = _run(_Raising(ModelPortError("MODEL_BUDGET_DENIED")))
-    _assert(outcome, "budget_exceeded", "budget.provider_denied")
+    _assert(
+        outcome,
+        "budget_exceeded",
+        "budget_exceeded.model_port.MODEL_BUDGET_DENIED",
+    )
 
 
 # -- 其余 Stop 触发点 -------------------------------------------------------
@@ -397,13 +401,28 @@ def test_timeout_exception() -> None:
 @pytest.mark.parametrize(
     ("code", "status", "reason"),
     [
-        ("MODEL_TIMEOUT", "timeout", "timeout.model_port"),
+        ("MODEL_TIMEOUT", "timeout", "timeout.model_port.MODEL_TIMEOUT"),
         (
             "U01_NOT_EFFECTIVE",
             "access_denied",
-            "access_denied.model_port",
+            "access_denied.model_port.U01_NOT_EFFECTIVE",
         ),
-        ("MODEL_INVALID", "invalid_response", "invalid_response.model_port"),
+        ("MODEL_INVALID", "invalid_response", "invalid_response.model_port.MODEL_INVALID"),
+        (
+            "MODEL_UNAVAILABLE",
+            "invalid_response",
+            "invalid_response.model_port.MODEL_UNAVAILABLE",
+        ),
+        (
+            "MODEL_PROFILE_DENIED",
+            "invalid_response",
+            "invalid_response.model_port.MODEL_PROFILE_DENIED",
+        ),
+        (
+            "ADMISSION_FAILED",
+            "invalid_response",
+            "invalid_response.model_port.ADMISSION_FAILED",
+        ),
     ],
 )
 def test_model_port_reasons(code: str, status: str, reason: str) -> None:
