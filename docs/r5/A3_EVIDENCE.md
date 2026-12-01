@@ -1295,11 +1295,11 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
 ## 31. 第十三窗口常量（受测 SHA `aa4ea06`）
 
 **受测 SHA**：`aa4ea069f142008d5797586587f756b25e14942b`（tree `b89e3a191bee5a5242556dc73dd24a42005f1cf6`，分支同上）
-**增量**：`c125e3f..4669f64`（3 个提交）。**证据补录提交**：本文件所在提交。
+**增量**：`c125e3f..340339b`（4 个提交；`340339b` 为复核后夹具同步）。**证据补录提交**：本文件所在提交。
 **窗口**：北京时间 2026-12-01 22:15–23:15 = UTC 14:15–15:15Z（第十三窗口）。
 
 - `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T14:15/15:15Z`；其他逻辑零改动。
-- 测试 fixtures：INSIDE=14:35Z、AFTER=15:35Z、outside=16:00Z、moments=14:35/15:35Z；BEFORE 仍 11-28。
+- 测试 fixtures：INSIDE=14:45Z、AFTER=15:45Z、outside=16:00Z、moments=14:45/15:45Z；BEFORE 仍 11-28。
 - 新签署 v5 grant `~/.config/commerceops/r5-g5-grant-20261201g.json` 预检（临时 ledger；
   key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
 - Gate：`tests/r5` 254 passed / 8 deselected；受影响两文件 31 passed；M3 98 passed；
