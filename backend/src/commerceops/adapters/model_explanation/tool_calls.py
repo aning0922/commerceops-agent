@@ -323,6 +323,9 @@ class ToolCallModelAdapter:
                             # 无论成功/失败，只要收到响应即回填台账；未知 usage/cost 记 null。
                             self._ledger.settle(request_id, reply.usage, reply.cost_estimate)
                         self._replies.append(reply)
+                        if reply.error_code == "TRUNCATED":
+                            # 输出达到 MAX_OUTPUT 被截断：单独成码，便于定位。
+                            raise ModelPortError("MODEL_OUTPUT_LIMIT")
                         if reply.error_code is not None:
                             raise _ReplyFailure(reply.error_code)
                         if reply.usage and reply.usage.input_tokens > count.input_tokens:

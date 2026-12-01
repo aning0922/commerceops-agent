@@ -81,6 +81,7 @@ ModelFailureCode = Literal[
     "MODEL_INVALID",
     "MODEL_PROFILE_DENIED",
     "MODEL_INPUT_LIMIT",
+    "MODEL_OUTPUT_LIMIT",
     "ADMISSION_FAILED",
 ]
 ProfitMetric = Literal[
