@@ -77,6 +77,8 @@ class _ReplyFailure(Exception):
 def _mapped(code: str) -> ModelPortError:
     if code == "BUDGET_DENIED":
         return ModelPortError("MODEL_BUDGET_DENIED")
+    if code == "ADMISSION_FAILED":
+        return ModelPortError("ADMISSION_FAILED")
     if code == "TIMEOUT":
         return ModelPortError("MODEL_TIMEOUT")
     if code in {
@@ -207,6 +209,11 @@ class ToolCallModelAdapter:
             raise ModelPortError("MODEL_TIMEOUT") from None
         except ModelPortError:
             raise
+        except ValueError as exc:
+            # 计数器/渲染剖面拒绝使用独立码，其余计数异常仍归 MODEL_INVALID。
+            if "TOKENIZER_PROFILE_DENIED" in str(exc):
+                raise ModelPortError("MODEL_PROFILE_DENIED") from None
+            raise ModelPortError("MODEL_INVALID") from None
         except Exception:
             raise ModelPortError("MODEL_INVALID") from None
         if (

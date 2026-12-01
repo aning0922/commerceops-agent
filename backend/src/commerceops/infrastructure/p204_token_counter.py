@@ -12,8 +12,8 @@ from commerceops.application.model_explanation.contracts import MODEL, Message, 
 REVISION = "2cba9e42aa026125f3ed06c6d98c1db82f7ca027"
 SOURCE_DIGEST = "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b"
 PACK_DIGEST = "b560c0d1f2d08871d9588b054d1e4f63338da5007da5fcccdf9bbdaff01f677c"
-COUNT_VERSION = "dsv41-2cba9e42-chat-byte4096-margin1024-v1"
-MAX_VISIBLE_BYTES = 4096
+COUNT_VERSION = "dsv41-2cba9e42-chat-byte14336-margin1024-v2"
+MAX_VISIBLE_BYTES = 14336
 API_MARGIN = 1024
 BOS = "<｜begin▁of▁sentence｜>"
 SYSTEM_MARKER = "<｜System｜>"

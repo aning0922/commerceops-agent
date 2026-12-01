@@ -79,6 +79,8 @@ ModelFailureCode = Literal[
     "MODEL_BUDGET_DENIED",
     "MODEL_UNAVAILABLE",
     "MODEL_INVALID",
+    "MODEL_PROFILE_DENIED",
+    "ADMISSION_FAILED",
 ]
 ProfitMetric = Literal[
     "net_sales",

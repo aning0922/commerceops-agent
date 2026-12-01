@@ -50,16 +50,35 @@ from commerceops.application.r5.agent.registry import ToolRegistry
 
 T = TypeVar("T")
 MODEL_STOP_REASONS: dict[str, tuple[AgentStatus, str]] = {
-    "MODEL_BUDGET_DENIED": ("budget_exceeded", "budget.provider_denied"),
-    "MODEL_TIMEOUT": ("timeout", "timeout.model_port"),
+    "MODEL_BUDGET_DENIED": (
+        "budget_exceeded",
+        "budget_exceeded.model_port.MODEL_BUDGET_DENIED",
+    ),
+    "MODEL_TIMEOUT": ("timeout", "timeout.model_port.MODEL_TIMEOUT"),
     "U01_NOT_EFFECTIVE": (
         "access_denied",
-        "access_denied.model_port",
+        "access_denied.model_port.U01_NOT_EFFECTIVE",
+    ),
+    "MODEL_PROFILE_DENIED": (
+        "invalid_response",
+        "invalid_response.model_port.MODEL_PROFILE_DENIED",
+    ),
+    "MODEL_UNAVAILABLE": (
+        "invalid_response",
+        "invalid_response.model_port.MODEL_UNAVAILABLE",
+    ),
+    "MODEL_INVALID": (
+        "invalid_response",
+        "invalid_response.model_port.MODEL_INVALID",
+    ),
+    "ADMISSION_FAILED": (
+        "invalid_response",
+        "invalid_response.model_port.ADMISSION_FAILED",
     ),
 }
 MODEL_STOP_FALLBACK: tuple[AgentStatus, str] = (
     "invalid_response",
-    "invalid_response.model_port",
+    "invalid_response.model_port.MODEL_INVALID",
 )
 
 
