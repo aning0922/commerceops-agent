@@ -196,6 +196,22 @@ def test_live_requires_g5_ledger_as_admission(tmp_path: Path) -> None:
     assert adapter.evidence_mode == "actual_provider"
 
 
+def test_output_limit_is_inclusive_at_2048() -> None:
+    """A3-O1：2048 输出可接受；2049 仍按 OUTPUT_BUDGET 拒绝为 MODEL_INVALID。"""
+
+    at_limit = envelope(CALL)
+    at_limit["usage"] = {"prompt_tokens": 100, "completion_tokens": 2048, "total_tokens": 2148}
+    adapter = _adapter(lambda request: httpx.Response(200, json=at_limit))
+    assert asyncio.run(adapter.choose(support.context(), ())) == CALL
+
+    over = envelope(CALL)
+    over["usage"] = {"prompt_tokens": 100, "completion_tokens": 2049, "total_tokens": 2149}
+    adapter = _adapter(lambda request: httpx.Response(200, json=over))
+    with pytest.raises(ModelPortError) as caught:
+        asyncio.run(adapter.choose(support.context(), ()))
+    assert caught.value.code == "MODEL_INVALID"
+
+
 def test_provider_native_tool_calls_are_refused() -> None:
     body = envelope("x")
     body["choices"][0]["message"]["tool_calls"] = [{"id": "1"}]
