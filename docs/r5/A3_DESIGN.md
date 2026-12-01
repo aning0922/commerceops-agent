@@ -87,15 +87,19 @@
 7. 每个终止点携带**精确原因码**（`AgentOutcome.stop_reason`，格式 `<status>.<site>`，一码一点不合并）。
    `AgentStatus` 词表不变。已登记原因码全集（静态漂移守卫
    `tests/r5/agent/test_stop_reason_drift_guard.py` 会解析 `loop.py` 源码并断言集合一致）：
-   - `timeout.before_operation`、`timeout.after_operation`、`timeout.model_port`、`timeout.exception`；
-   - `access_denied.identity`、`access_denied.model_port`；
+   - `timeout.before_operation`、`timeout.after_operation`、`timeout.model_port.MODEL_TIMEOUT`、`timeout.exception`；
+   - `access_denied.identity`、`access_denied.model_port.U01_NOT_EFFECTIVE`；
    - `budget.model_calls`、`budget.tool_calls`、`budget.tool_repeat`、`budget.skus`、
      `budget.window_span`、`budget.rows_exhausted`、`budget.tool_capacity`、`budget.rows_per_call`、
-     `budget.rows_total`、`budget.provider_denied`、`budget.loop_exhausted`；
+     `budget.rows_total`、`budget_exceeded.model_port.MODEL_BUDGET_DENIED`、`budget.loop_exhausted`；
    - `tool_denied.registry`、`source_incomplete.result`；
    - `insufficient_evidence.no_products`、`insufficient_evidence.empty_refs`、
      `insufficient_evidence.unknown_refs`；
-   - `invalid_response.parse`、`invalid_response.unexpected`、`invalid_response.model_port`、
+   - `invalid_response.parse`、`invalid_response.unexpected`、
+     `invalid_response.model_port.MODEL_PROFILE_DENIED`、
+     `invalid_response.model_port.MODEL_UNAVAILABLE`、
+     `invalid_response.model_port.MODEL_INVALID`、
+     `invalid_response.model_port.ADMISSION_FAILED`、
      `invalid_response.choice_kind`、`invalid_response.based_on`、`invalid_response.profit_period`、
      `invalid_response.evidence_duplicate`、`invalid_response.claims_mismatch`、
      `invalid_response.compare`、`invalid_response.fact_duplicate`、
