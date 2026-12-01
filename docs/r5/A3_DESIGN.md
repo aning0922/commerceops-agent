@@ -169,11 +169,12 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
   provider 原生 `tool_calls` 字段被既有解析器拒绝，模型必须输出 JSON 信封。
 - 发送前经 `Admission.reserve`（同 M3 预算纪律）；请求体与既有解释器同形
   （固定模型、`thinking disabled`、`stream=false`、`json_object`、`max_tokens=800`）。
-- prompt 版本固定 `r5-agent-tool-v3`（批 8：新增 datetime 时区/窗口期间/initial_skus 约束；
-  旧 v1/v2 grant 预期 mismatch，换窗换版须新签 grant）；目录与结果摘要序列化限长 48 KB。
+- prompt 版本固定 `r5-agent-tool-v4`（批 10：新增多域问题逐域调用与 final 覆盖要求；
+  旧 v1/v2/v3 grant 预期 mismatch，换窗换版须新签 grant）；目录与结果摘要序列化限长 48 KB。
   系统提示显式声明（不放宽任何上限）：订单窗口跨度 ≤30 天、SKU 总数 ≤100、
   单轮 ≤3 次模型决策、≤4 次工具调用、≤10000 扫描行、利润期间 ⊆ 上下文且 ≤30 天；
-  datetime 必须带时区偏移、订单窗口必须在上下文 period_from–period_to 内且合计跨度 ≤30 天、SKU 用 initial_skus。
+  datetime 必须带时区偏移、订单窗口必须在上下文 period_from–period_to 内且合计跨度 ≤30 天、SKU 用 initial_skus；
+  多域问题必须逐域调用工具后再 final，claims 须覆盖问题每一部分（仅覆盖部分域不得 final）。
   每次 `choose` 的 `ModelReply`（request_id/usage/latency/cost/stop/error）保留在
   `adapter.replies`，供 G5 逐调用证据。
 - 适配器只接受 U-01 §2 的 4 个模型可见工具目录；其他目录（含内部 `reports.read`）构造即拒。
