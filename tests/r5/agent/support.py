@@ -234,7 +234,7 @@ class AllowIdentity:
 def context(
     *,
     shop_key: str = "shop-a",
-    question: str = "比较上月利润与库存",
+    question: str = "分析 2026-10 期间的利润与库存状况",
     initial_skus: tuple[str, ...] = COMMERCE_SKUS,
 ) -> AgentContext:
     fixture = commerce_fixture()

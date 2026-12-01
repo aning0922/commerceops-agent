@@ -44,7 +44,7 @@ def _payload(name: str, args: dict[str, object]) -> str:
 
 
 def test_signed_tool_mapping_is_exact() -> None:
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v4"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v5"
     assert MODEL_TOOL_MAP == {
         "get_product_identity": "commerce.read_products",
         "get_orders_summary": "commerce.read_orders",
@@ -182,6 +182,17 @@ def test_system_prompt_states_contract_bounds() -> None:
         in SYSTEM_PROMPT
     )
     assert "final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final" in SYSTEM_PROMPT
+    assert "所有时间参数必须落在 context 的 period_from–period_to 内" in SYSTEM_PROMPT
+    assert "不要把“上月/本月”等相对说法解释为期间外的月份" in SYSTEM_PROMPT
     from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
 
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v4"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v5"
+
+
+def test_default_scenario_question_is_period_explicit() -> None:
+    """批 12：默认问题必须显式锚定期间，不得使用“上月/本月”等相对说法。"""
+
+    question = support.context().question
+    assert question == "分析 2026-10 期间的利润与库存状况"
+    assert "上月" not in question and "本月" not in question
+    assert "2026-10" in question

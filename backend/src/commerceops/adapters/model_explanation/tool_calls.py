@@ -67,6 +67,8 @@ SYSTEM_PROMPT = (
     "SKU 使用上下文 initial_skus。"
     "若问题涉及多个业务域（例如利润与库存），必须对每个涉及的域分别调用工具后再输出 final；"
     "final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final。"
+    "所有时间参数必须落在 context 的 period_from–period_to 内；"
+    "不要把“上月/本月”等相对说法解释为期间外的月份。"
 )
 
 
