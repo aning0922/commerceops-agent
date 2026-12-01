@@ -1230,3 +1230,62 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
   key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
 - Gate：`tests/r5` 251 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
   ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 30. 批 13：输出上限 2048 与截断端口码（受测 SHA `da7c2fd`）
+
+**受测 SHA**：`da7c2fd0954205f71774f1758c122b7fdefe34e8`（tree `24b8e05980d3cdf748b238edc8839ce6a8a93af3`，分支同上）
+**增量**：`8b3cd89..da7c2fd`（5 个提交）。**证据补录提交**：本文件所在提交（尖端 `271fb46` 仅设计文档）。
+**授权**：`CONSTRUCTION_AUTHORIZATION_ADDENDUM_A3_OUTPUT_LIMIT_2026-12-01.md`（APPROVED）。
+
+### 30.1 改动
+
+- `contracts.py`：`MAX_OUTPUT` 800 → **2048**；`MAX_INPUT=15360`、`MAX_VISIBLE_BYTES=14336`、
+  tokenizer 资产、prompt、工具集、loop 语义零改动。
+- `tool_calls.py`：收到响应并回填台账后，`parse_response` 的 `TRUNCATED`
+  （provider `finish_reason="length"`）→ `ModelPortError("MODEL_OUTPUT_LIMIT")`；
+  其他无效回复仍 `MODEL_INVALID`；响应无 `finish_reason` 时仍按既有 `INVALID_SCHEMA` 处理。
+- `r5/agent/contracts.py` + `loop.py`：新增失败码与停止原因
+  `invalid_response.model_port.MODEL_OUTPUT_LIMIT`；drift guard 与停止原因矩阵登记。
+- **P204 解耦（必要回归保护）**：`deepseek.py` 的解释/路由路径固定
+  `EXPLANATION_MAX_OUTPUT=800`，请求体、`BudgetRequest.output_tokens`、
+  `cost_upper_bound`、body hash 与 `model_budget_repository` 的 8000/800 合同均不变；
+  共享 `parse_response` 新增 `max_output` 参数（默认 2048，P204 显式传 800）。
+  A3 工具适配器使用 2048；未改 P204 预算或数据库合同。
+
+### 30.2 800/800 实测对照
+
+- 窗口 12（源码 `60a7f09`）实际：3 次模型调用
+  （$0.0005094 + $0.0006936 + $0.0017205 = **$0.0029235**），第 3 条 ledger
+  `output_tokens=800` 恰等于旧 `MAX_OUTPUT`，provider `finish_reason=length`、内容截断；
+  旧适配器不读该字段 → `MODEL_INVALID`。
+- 本批离线对照：同一 `finish_reason=length` 回复现在 → `MODEL_OUTPUT_LIMIT` →
+  `stop_reason=invalid_response.model_port.MODEL_OUTPUT_LIMIT`；
+  `completion_tokens=2048` 被接受（含边界），2049 仍按 `OUTPUT_BUDGET` → `MODEL_INVALID`。
+  真实 provider 复测留待窗口 13。
+
+### 30.3 成本上界
+
+- 3×(15360×0.30 + 2048×1.20)/1e6 = 3×0.0070656 = **0.0211968** < 单 stage $0.10。
+- 典型输入 ~11k：3×(11000×0.30 + 2048×1.20)/1e6 = 3×0.0057576 = **0.0172728** < $0.10。
+- 窗口 12 实际三次合计 $0.0029235（旧 800 上限），仅作对照。
+
+### 30.4 Gate（均绑定 `da7c2fd`）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 254 passed / 8 deselected | 1.43s |
+| P2/P204 回归 | `… tests/test_p204_tokens_routing.py tests/test_model_explanation.py tests/test_model_explanation_prompt_version.py -m offline -q` | 0 | 220 passed | 23.35s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.09s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4999 passed / **2 failed** / 784 deselected | 1080.62s（13:27:55→13:45:57Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata
+（`test_midnight_fallback_uses_first_midnight_not_current_fold`）；
+② A5 分支外部历史扫描失配（`test_approved_actual_history_findings_are_exact_and_git_only`，A3 blocking=0）。
+
+### 30.5 合规
+
+零真实模型调用、未读 key、无网络、未 push/PR/CI；P204 路径保持 8000/800 预算合同。
