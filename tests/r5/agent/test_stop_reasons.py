@@ -424,6 +424,11 @@ def test_timeout_exception() -> None:
             "invalid_response.model_port.MODEL_INPUT_LIMIT",
         ),
         (
+            "MODEL_OUTPUT_LIMIT",
+            "invalid_response",
+            "invalid_response.model_port.MODEL_OUTPUT_LIMIT",
+        ),
+        (
             "ADMISSION_FAILED",
             "invalid_response",
             "invalid_response.model_port.ADMISSION_FAILED",

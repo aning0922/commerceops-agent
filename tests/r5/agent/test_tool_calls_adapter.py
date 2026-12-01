@@ -104,7 +104,7 @@ def test_offline_probe_returns_strict_json_channel() -> None:
             "thinking": {"type": "disabled"},
             "stream": False,
             "response_format": {"type": "json_object"},
-            "max_tokens": 800,
+            "max_tokens": 2048,
         }
     ]
     user = json.loads(bodies[0]["messages"][1]["content"])

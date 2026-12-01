@@ -249,9 +249,41 @@ def test_over_max_input_maps_to_model_input_limit() -> None:
 
 
 def test_three_call_upper_bound_fits_the_stage_budget() -> None:
-    """A3-I3：3 次调用上界 3×(15360×0.30 + 800×1.20)/1e6 = 0.016704 < 0.10。"""
+    """A3-O1：MAX_OUTPUT=2048；3×(15360×0.30+2048×1.20)/1e6 = 0.0211968 < 0.10。"""
 
     price = Pricing("ds-v41-peak-20261010", Decimal("0.30"), Decimal("1.20"))
+    assert MAX_OUTPUT == 2048
     per_call = price.cost(MAX_INPUT, MAX_OUTPUT)
-    assert per_call == Decimal("0.005568")
+    assert per_call == Decimal("0.0070656")
+    assert per_call * 3 == Decimal("0.0211968")
     assert per_call * 3 < Decimal("0.10")
+    # 实测典型输入 ~11k：3×(11000×0.30+2048×1.20)/1e6 = 0.0172728。
+    near = price.cost(11000, MAX_OUTPUT)
+    assert near == Decimal("0.0057576")
+    assert near * 3 == Decimal("0.0172728")
+    assert near * 3 < Decimal("0.10")
+
+
+def test_truncated_output_maps_to_model_output_limit() -> None:
+    """A3-O2：finish_reason=length → MODEL_OUTPUT_LIMIT，并带独立停止原因。"""
+
+    body = envelope("{}")
+    body["choices"][0]["finish_reason"] = "length"
+    adapter = _adapter(
+        offline_transport=httpx.MockTransport(lambda request: httpx.Response(200, json=body))
+    )
+    with pytest.raises(ModelPortError) as caught:
+        asyncio.run(adapter.choose(support.context(), ()))
+    assert caught.value.code == "MODEL_OUTPUT_LIMIT"
+
+    outcome = asyncio.run(
+        run_turn(
+            support.context(),
+            _AdapterChooser(adapter),
+            support.AllowIdentity(),
+            support.default_tools(),
+            run_id=support.RUN_ID,
+        )
+    )
+    assert outcome.status == "invalid_response"
+    assert outcome.stop_reason == "invalid_response.model_port.MODEL_OUTPUT_LIMIT"
