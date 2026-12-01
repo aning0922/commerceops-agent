@@ -140,7 +140,7 @@ def test_live_construction_requires_effective_u01_window() -> None:
 
 
 def test_live_grant_expiry_mid_run_is_refused_before_network(tmp_path: Path) -> None:
-    moments = [datetime(2026, 12, 1, 12, 30, tzinfo=UTC)]
+    moments = [datetime(2026, 12, 1, 13, 30, tzinfo=UTC)]
     ledger = g5_support.ledger(tmp_path / "ledger.json")
     adapter = _adapter(
         _handler(CALL, []),
@@ -151,7 +151,7 @@ def test_live_grant_expiry_mid_run_is_refused_before_network(tmp_path: Path) -> 
         clock=lambda: moments[0],
     )
     assert adapter.evidence_mode == "actual_provider"
-    moments[0] = datetime(2026, 12, 1, 13, 30, tzinfo=UTC)
+    moments[0] = datetime(2026, 12, 1, 14, 30, tzinfo=UTC)
     with pytest.raises(ModelPortError) as caught:
         asyncio.run(adapter.choose(support.context(), ()))
     assert caught.value.code == "U01_NOT_EFFECTIVE"
@@ -165,7 +165,7 @@ def test_budget_denied_maps_to_model_budget_denied() -> None:
 
 
 def test_live_requires_g5_ledger_as_admission(tmp_path: Path) -> None:
-    inside = lambda: datetime(2026, 12, 1, 12, 30, tzinfo=UTC)  # noqa: E731
+    inside = lambda: datetime(2026, 12, 1, 13, 30, tzinfo=UTC)  # noqa: E731
     with pytest.raises(ValueError, match="LEDGER_REQUIRED"):
         _adapter(
             _handler(CALL, []),
