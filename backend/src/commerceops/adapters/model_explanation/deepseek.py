@@ -15,6 +15,7 @@ from pydantic import SecretStr
 
 from commerceops.application.model_explanation.contracts import (
     MAX_INPUT,
+    MAX_OUTPUT,
     MODEL,
     PROMPT_VERSION,
     Admission,
@@ -79,7 +80,13 @@ def usage_from(value: object) -> Usage | None:
     return Usage(prompt, completion, total)
 
 
-def parse_response(body: bytes, reply: ModelReply, pricing: Pricing | None) -> ModelReply:
+def parse_response(
+    body: bytes,
+    reply: ModelReply,
+    pricing: Pricing | None,
+    *,
+    max_output: int = MAX_OUTPUT,
+) -> ModelReply:
     try:
         value = strict_json(body.decode("utf-8"))
     except (ValueError, UnicodeError, RecursionError):
@@ -98,7 +105,7 @@ def parse_response(body: bytes, reply: ModelReply, pricing: Pricing | None) -> M
         return replace(reply, error_code="UNKNOWN_USAGE", stop_required=True)
     if usage.input_tokens > MAX_INPUT:
         return replace(reply, error_code="INPUT_BUDGET", stop_required=True)
-    if usage.output_tokens > EXPLANATION_MAX_OUTPUT:
+    if usage.output_tokens > max_output:
         return replace(reply, error_code="OUTPUT_BUDGET", stop_required=True)
     if cost is None:
         return replace(reply, error_code="UNKNOWN_COST", stop_required=True)
@@ -280,7 +287,12 @@ class DeepSeekAdapter:
                                 raise SafeFailure("RESPONSE_TOO_LARGE")
                             collected.extend(chunk)
                         remaining(deadline)
-                        reply = parse_response(bytes(collected), reply, self._pricing)
+                        reply = parse_response(
+                            bytes(collected),
+                            reply,
+                            self._pricing,
+                            max_output=EXPLANATION_MAX_OUTPUT,
+                        )
                         remaining(deadline)
                         if reply.usage and reply.usage.input_tokens > count.input_tokens:
                             # 计数不再可信：调用方必须停止，保留实际usage/cost，不自动重试。
