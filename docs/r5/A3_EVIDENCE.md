@@ -1030,3 +1030,47 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
   key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
 - Gate：`tests/r5` 247 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
   ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 24. prompt v4：多域问题逐域调用要求（批 10，受测 SHA `23d9195`）
+
+**受测 SHA**：`23d9195014a35a3f7eb5528b41504600cb52dbae`（tree `176fe82e0c139d52ebb95dfb2a0e1a29487ac749`，分支同上）
+**增量**：`718e030..23d9195`（2 个提交：`c54e238`→`23d9195`）。**证据补录提交**：本文件所在提交。
+**背景**：窗口 9 全链 `complete`、7 claims/7 refs，但模型拿到利润事实后直接 final，仅 1 工具/单域，
+不满足签署 Gate“≥2 工具/跨两域”；问题本身为多域（比较利润与库存）。
+
+### 24.1 变更（只改提示词与版本）
+
+- `TOOLS_PROMPT_VERSION = "r5-agent-tool-v4"`；旧 v3 grant 预期 mismatch（窗口 10 须新签）。
+- SYSTEM_PROMPT 新增两句（JSON 结构要求与全部上限不变）：
+  1. “若问题涉及多个业务域（例如利润与库存），必须对每个涉及的域分别调用工具后再输出 final”；
+  2. “final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final”。
+
+### 24.2 Gate（均绑定 23d9195）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| prompt v4 断言 | `uv run --frozen python -m pytest tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 10 passed | 0.22s |
+| 台账版本期望 | `… tests/r5/agent/test_g5_ledger.py -m offline -q` | 0 | 17 passed | 0.20s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 247 passed / 8 deselected | 1.74s |
+| P2 计数回归 | `… tests/test_p204_tokens_routing.py -m offline -q` | 0 | 105 passed | 1.94s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.26s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4992 passed / **2 failed** / 784 deselected | 1124.35s（06:36:38→06:55:24Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② A5 分支外部历史扫描失配（A3 blocking=0）。
+离线 `--scenario cross-domain` 逐字段不变（stub 本就跨域，见 `test_live_registry.py`）。
+
+### 24.3 改动（5 文件）
+
+`adapters/model_explanation/{tool_ledger,tool_calls}.py`、`tests/r5/agent/{test_model_tools,test_g5_ledger}.py`、
+`docs/r5/A3_DESIGN.md`。未改：上限/原因码/工具集/loop 逻辑/M3/迁移/frontend/CI/锁、`deepseek.py`。
+零真实调用、未读 key、未 push。
+
+### 24.4 未解决项
+
+1. 窗口 10 须复核通过后另签（候选今天 17:30–18:30 或明天 10:00–11:00，待用户确认；新 SHA + v4 grant）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `718e030..23d9195` 的增量复核待执行。
