@@ -6,7 +6,7 @@ from typing import Literal, Protocol
 
 MODEL = "deepseek-flash"
 PROMPT_VERSION = "inventory-explanation-v1"
-MAX_INPUT = 8000
+MAX_INPUT = 15360
 MAX_OUTPUT = 800
 Mode = Literal["not_used", "offline_stub", "actual_provider"]
 ErrorCode = Literal[

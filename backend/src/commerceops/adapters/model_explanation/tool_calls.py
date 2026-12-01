@@ -224,9 +224,11 @@ class ToolCallModelAdapter:
             or count.evidence not in {"verified_tokenizer", "offline_stub"}
             or (self._offline is None and count.evidence != "verified_tokenizer")
             or type(count.input_tokens) is not int
-            or not 1 <= count.input_tokens <= MAX_INPUT
         ):
             raise ModelPortError("MODEL_INVALID")
+        if not 1 <= count.input_tokens <= MAX_INPUT:
+            # 输入预算与剖面拒绝分开：便于直接定位提示规模问题。
+            raise ModelPortError("MODEL_INPUT_LIMIT")
         if self._offline is None and self._pricing is None:
             raise ModelPortError("MODEL_INVALID")
         body = json.dumps(
