@@ -79,6 +79,8 @@
 自有容器 `r5m04-20261202-pg`（镜像 `commerceops-m3-pgvector:8ee1df0-v1`，PostgreSQL 17.11），
 `127.0.0.1:55443`，卷 `r5m04-20261202-pgdata`；测试自建/自删数据库；临时口令文件
 `/tmp/r5-m04-20261202/{pg-pass,app-pass}`（0600）。未触碰其他项目容器/卷。
+测试完成后容器已 `stop`（Exited 0）、卷 `r5m04-20261202-pgdata` 保留；临时口令文件已删除、
+端口 55443 已关闭（容器因 bind 口令文件删除需重建后方可再启，卷数据保留）。
 项目内仅 `.tools`（固定 node/gitleaks）与 `frontend/node_modules`（gitignore 构建产物）。
 
 ## 6. 未纳入 / 边界
