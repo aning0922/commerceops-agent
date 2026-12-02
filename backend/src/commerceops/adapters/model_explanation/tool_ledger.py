@@ -23,8 +23,8 @@ TOOLS_PROMPT_VERSION = "r5-agent-tool-v7"
 U01_MAX_CALLS = 60
 U01_BUDGET_USD = Decimal("0.30")
 U01_STAGE_BUDGET_USD = Decimal("0.10")
-U01_WINDOW_START = datetime(2026, 12, 2, 3, 45, tzinfo=UTC)
-U01_WINDOW_END = datetime(2026, 12, 2, 4, 45, tzinfo=UTC)
+U01_WINDOW_START = datetime(2026, 12, 2, 5, 0, tzinfo=UTC)
+U01_WINDOW_END = datetime(2026, 12, 2, 6, 0, tzinfo=UTC)
 PRICING_VERSION = "ds-v41-peak-20261010"
 PRICING_FIELDS = frozenset({"version", "input_per_million", "output_per_million"})
 LEDGER_SCHEMA = "r5-g5-ledger-v1"
