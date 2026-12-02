@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  draftBodyFromForm,draftReadyForDecision,errorMessage,hasOperator,identityKey,operatorShops,samePrincipal,scopeChange,stillCurrentInScope,validateDraftForm,
+  agentTurnBodyFromForm,draftBodyFromForm,draftReadyForDecision,errorMessage,hasOperator,identityKey,operatorShops,samePrincipal,scopeChange,stillCurrentInScope,validateAgentForm,validateDraftForm,
 } from '../lib/r5-state.ts';
 
 const principal={principal_id:'11111111-1111-4111-8111-111111111111',organization_id:'22222222-2222-4222-8222-222222222222',auth_version:3};
@@ -135,5 +135,52 @@ test('draft body copies request input verbatim',()=>{
 test('error messages are local fixed text, never server-provided',()=>{
   assert.equal(errorMessage('DRAFT_EXPIRED'),'草稿已过期，请重新创建');
   assert.equal(errorMessage('OPEN_ITEM_CONFLICT'),'该库存池已有未关闭的内部任务');
+  assert.equal(errorMessage('MODEL_NOT_ENABLED'),'模型未启用，本次未生成结果');
   assert.equal(errorMessage('SOMETHING_ELSE'),'请求未能完成');
+});
+
+const agentForm={
+  shop_key:'shop-a',
+  question:'分析 2026-10 期间的库存与订单情况',
+  period_from:'2026-10-01',
+  period_to:'2026-10-31',
+  skus:'',
+};
+
+test('agent form validation mirrors the M-04 request contract',()=>{
+  assert.equal(validateAgentForm(agentForm),null);
+  assert.equal(validateAgentForm({...agentForm,skus:'shop-a/sku-a1, shop-a/sku-a2\nshop-a/sku-a3'}),null);
+  const cases=[
+    [{...agentForm,shop_key:''},'shop_key'],
+    [{...agentForm,shop_key:'Shop-A'},'shop_key'],
+    [{...agentForm,shop_key:'s'.repeat(33)},'shop_key'],
+    [{...agentForm,question:''},'question'],
+    [{...agentForm,question:' 问题'},'question'],
+    [{...agentForm,question:'问'.repeat(2001)},'question'],
+    [{...agentForm,period_from:''},'period_from'],
+    [{...agentForm,period_from:'2026-02-30'},'period_from'],
+    [{...agentForm,period_from:'2026-10-32'},'period_from'],
+    [{...agentForm,period_from:'2026-11-01'},'period_to'],
+    [{...agentForm,skus:Array.from({length:21},(_,i)=>`shop-a/sku-${i}`).join(',')},'skus'],
+    [{...agentForm,skus:'Shop-A/SKU'},'skus'],
+    [{...agentForm,skus:'shop-a'},'skus'],
+    [{...agentForm,skus:'shop-a/sku-a1,shop-a/sku-a1'},'skus'],
+  ];
+  for(const [value,field] of cases) assert.equal(validateAgentForm(value)?.field,field,JSON.stringify(value));
+});
+
+test('agent turn body copies request input and omits an empty sku list',()=>{
+  assert.deepEqual(agentTurnBodyFromForm(agentForm),{
+    shop_key:'shop-a',
+    question:'分析 2026-10 期间的库存与订单情况',
+    period_from:'2026-10-01',
+    period_to:'2026-10-31',
+  });
+  assert.deepEqual(agentTurnBodyFromForm({...agentForm,skus:'shop-a/sku-a1, shop-a/sku-a2'}),{
+    shop_key:'shop-a',
+    question:'分析 2026-10 期间的库存与订单情况',
+    period_from:'2026-10-01',
+    period_to:'2026-10-31',
+    skus:['shop-a/sku-a1','shop-a/sku-a2'],
+  });
 });

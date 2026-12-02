@@ -1,7 +1,10 @@
 /** Strict client for the A4 `/api/v5/r5` boundary. Every rendered value is parsed here from the
  *  real API; invalid responses are rejected instead of being half-rendered. */
 
-import type {R5ConfirmInput,R5Context,R5CreateDraftInput,R5Draft,R5DraftSourceRef,R5Lookup,R5Receipt} from './r5-types';
+import type {
+  R5AgentTurn,R5AgentTurnInput,R5ConfirmInput,R5Context,R5CreateDraftInput,R5Draft,
+  R5DraftSourceRef,R5Lookup,R5Receipt,
+} from './r5-types';
 
 export type R5FailureOutcome='rejected'|'unknown';
 
@@ -26,6 +29,25 @@ const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/
 const STATUSES:readonly string[]=['draft','confirmed','rejected','expired'];
 // Kept local (not imported) so this module stays importable by `node --test` type stripping.
 const SOURCE_KINDS:readonly string[]=['profit','inventory','orders','report','ledger','internal'];
+const AGENT_SCHEMA='r5-agent-v1';
+const AGENT_STATUSES:readonly string[]=[
+  'complete','clarify','unsupported','insufficient_evidence','invalid_response',
+  'source_incomplete','access_denied','budget_exceeded','timeout','tool_denied',
+];
+const AGENT_MODES:readonly string[]=['offline_stub','actual_provider'];
+const AGENT_TOOL_NAMES:readonly string[]=[
+  'commerce.read_products','commerce.read_orders','commerce.read_inventory','reports.read','r5.read_profit',
+];
+const AGENT_DOMAINS:readonly string[]=['profit','orders','inventory','catalog','reports'];
+const STOP_REASON=/^[A-Za-z0-9_.:-]{1,128}$/;
+const AGENT_KEYS:readonly string[]=[
+  'schema_version','server_time','trace_id','status','run_id','model_calls','tool_calls',
+  'scanned_rows','evidence_mode','traces','claims','evidence_refs','budget','stop_reason',
+  'observer_error',
+];
+const TRACE_KEYS:readonly string[]=['tool_call_id','name','args_hash','domain','based_on','result_ref'];
+const CLAIM_KEYS:readonly string[]=['kind','refs'];
+const BUDGET_KEYS:readonly string[]=['model_calls_limit','tool_calls_limit','elapsed_ms'];
 
 function obj(value:unknown):value is Record<string,unknown>{
   return typeof value==='object'&&value!==null&&!Array.isArray(value);
@@ -70,9 +92,57 @@ function receipt(value:unknown):value is R5Receipt{
     (value.decision==='confirm'?all:none)&&typeof value.duplicate==='boolean'&&iso(value.committed_at);
 }
 
-function envelope(value:unknown):value is Record<string,unknown>&{trace_id:string;server_time:string|null}{
-  return obj(value)&&value.schema_version==='r5-action-v1'&&uuid(value.trace_id)&&
+function envelope(value:unknown,schema:string='r5-action-v1'):value is Record<string,unknown>&{trace_id:string;server_time:string|null}{
+  return obj(value)&&value.schema_version===schema&&uuid(value.trace_id)&&
     (value.server_time===null||iso(value.server_time));
+}
+
+function exactKeys(value:Record<string,unknown>,names:readonly string[]):boolean{
+  const keys=Object.keys(value);
+  return keys.length===names.length&&names.every(name=>Object.hasOwn(value,name));
+}
+
+function agentTrace(value:unknown):boolean{
+  if(!obj(value)||!exactKeys(value,TRACE_KEYS)) return false;
+  return text(value.tool_call_id,1,128)&&typeof value.name==='string'&&
+    AGENT_TOOL_NAMES.includes(value.name)&&digest(value.args_hash)&&
+    typeof value.domain==='string'&&AGENT_DOMAINS.includes(value.domain)&&
+    Array.isArray(value.based_on)&&value.based_on.length<=4&&
+    value.based_on.every(key=>text(key,1,128))&&text(value.result_ref,1,128);
+}
+
+function agentClaim(value:unknown):boolean{
+  if(!obj(value)||!exactKeys(value,CLAIM_KEYS)) return false;
+  const refs=value.refs;
+  if(value.kind!=='fact'&&value.kind!=='compare') return false;
+  return Array.isArray(refs)&&refs.length===(value.kind==='fact'?1:2)&&
+    refs.every(key=>text(key,1,128));
+}
+
+/** Full-field strict view of the M-04 response: unknown/missing keys fail closed. */
+function agentTurn(value:unknown):value is R5AgentTurn{
+  if(!obj(value)||!exactKeys(value,AGENT_KEYS)||value.schema_version!==AGENT_SCHEMA) return false;
+  if(!iso(value.server_time)||!uuid(value.trace_id)||!uuid(value.run_id)) return false;
+  if(typeof value.status!=='string'||!AGENT_STATUSES.includes(value.status)) return false;
+  if(!int(value.model_calls,0,3)||!int(value.tool_calls,0,4)||
+    !int(value.scanned_rows,0,Number.MAX_SAFE_INTEGER)) return false;
+  if(typeof value.evidence_mode!=='string'||!AGENT_MODES.includes(value.evidence_mode)) return false;
+  if(!Array.isArray(value.traces)||value.traces.length>4||!value.traces.every(agentTrace)) return false;
+  if(!Array.isArray(value.claims)||value.claims.length>100||!value.claims.every(agentClaim)) return false;
+  if(!Array.isArray(value.evidence_refs)||value.evidence_refs.length>100||
+    !value.evidence_refs.every(ref=>text(ref,1,128))) return false;
+  if(!obj(value.budget)||!exactKeys(value.budget,BUDGET_KEYS)||
+    !int(value.budget.model_calls_limit,0,3)||!int(value.budget.tool_calls_limit,0,4)||
+    !int(value.budget.elapsed_ms,0,Number.MAX_SAFE_INTEGER)) return false;
+  if(value.stop_reason!==null&&!(typeof value.stop_reason==='string'&&STOP_REASON.test(value.stop_reason)))
+    return false;
+  if(value.observer_error!==null&&!text(value.observer_error,1,128)) return false;
+  return true;
+}
+
+/** The endpoint's single "not configured" signal; never implies a produced result. */
+export function modelNotEnabled(error:unknown):boolean{
+  return error instanceof R5ApiError&&error.status===503&&error.code==='MODEL_NOT_ENABLED';
 }
 
 function failureCode(value:unknown):string|null{
@@ -89,7 +159,8 @@ export class R5Client{
     return `${this.#origin}/api/v5/r5${path}`;
   }
 
-  async #send(path:string,init:RequestInit,write:boolean,signal?:AbortSignal|null):Promise<Record<string,unknown>&{trace_id:string;server_time:string|null}>{
+  async #send(path:string,init:RequestInit,write:boolean,signal?:AbortSignal|null,
+    schema:string='r5-action-v1'):Promise<Record<string,unknown>&{trace_id:string;server_time:string|null}>{
     const url=this.#url(path);
     const deadline=AbortSignal.timeout(15000);
     let response:Response;
@@ -115,8 +186,19 @@ export class R5Client{
       const unknown=write&&(response.status>=500||code==='SERVICE_UNAVAILABLE');
       throw new R5ApiError(response.status,code??'INVALID_RESPONSE',trace,unknown?'unknown':'rejected');
     }
-    if(!envelope(body)) throw new R5ApiError(response.status,'INVALID_RESPONSE',null,write?'unknown':'rejected');
+    if(!envelope(body,schema)) throw new R5ApiError(response.status,'INVALID_RESPONSE',null,write?'unknown':'rejected');
     return body;
+  }
+
+  /** Read-only Agent turn. POST carries the CSRF token but produces no business write, so every
+   *  failure is a rejected outcome: nothing was committed and a manual retry is safe. */
+  async agentTurn(input:R5AgentTurnInput,csrf:string,signal?:AbortSignal|null):Promise<{turn:R5AgentTurn;trace_id:string}>{
+    const body=await this.#send('/agent/turns',{
+      method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},
+      body:JSON.stringify(input),
+    },false,signal,AGENT_SCHEMA);
+    if(!agentTurn(body)) throw new R5ApiError(200,'INVALID_RESPONSE',body.trace_id,'rejected');
+    return {turn:body,trace_id:body.trace_id};
   }
 
   async context(signal?:AbortSignal|null):Promise<R5Context&{server_time:string|null;trace_id:string}>{

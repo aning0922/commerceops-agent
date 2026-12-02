@@ -1,7 +1,7 @@
 /** Pure R5 A5 decision logic: fixed messages, identity fingerprints, cleanup triggers,
  *  request-form validation. No I/O, no clock, no derivation of business state. */
 
-import type {R5Context,R5CreateDraftInput,R5Draft,R5DraftForm,R5Principal,R5ShopGrant} from './r5-types';
+import type {R5AgentForm,R5AgentTurnInput,R5Context,R5CreateDraftInput,R5Draft,R5DraftForm,R5Principal,R5ShopGrant} from './r5-types';
 
 const MESSAGES:Readonly<Record<string,string>>={
   SESSION_INVALID:'会话无效，请重新登录',
@@ -19,6 +19,7 @@ const MESSAGES:Readonly<Record<string,string>>={
   OPEN_ITEM_CONFLICT:'该库存池已有未关闭的内部任务',
   INVALID_REQUEST:'请求内容不符合合同',
   SERVICE_UNAVAILABLE:'服务暂不可用，请核实原请求',
+  MODEL_NOT_ENABLED:'模型未启用，本次未生成结果',
   INVALID_RESPONSE:'服务响应无法验证',
   NETWORK_UNKNOWN:'网络异常，提交结果未知',
   NETWORK_REJECTED:'网络异常，未完成请求',
@@ -112,5 +113,50 @@ export function draftBodyFromForm(form:R5DraftForm,shopId:string):R5CreateDraftI
     plan_version:Number(form.plan_version),
     payload:{schema_version:'r5-action-draft-v1',item:{sku_key:form.sku_key,stock_pool_key:form.stock_pool_key,quantity:Number(form.quantity)}},
     source_refs:[{kind:form.source_kind,ref:form.source_ref}],
+  };
+}
+
+/** Agent turn request input (`POST /api/v5/r5/agent/turns`); server re-validates everything. */
+export type AgentFormIssue={field:keyof R5AgentForm;message:string};
+
+const SHOP_KEY=/^[a-z0-9][a-z0-9-]{0,31}$/;
+const TURN_SKU=/^[a-z0-9][a-z0-9-]{0,31}(?:\/[a-z0-9][a-z0-9._-]{0,63}){1,7}$/;
+const DATE=/^\d{4}-\d{2}-\d{2}$/;
+
+function calendarDate(value:string):boolean{
+  if(!DATE.test(value)) return false;
+  const parsed=new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
+}
+
+function splitSkus(value:string):string[]{
+  return value.split(/[\s,]+/).filter(item=>item.length>0);
+}
+
+export function validateAgentForm(form:R5AgentForm):AgentFormIssue|null{
+  if(!SHOP_KEY.test(form.shop_key))
+    return {field:'shop_key',message:'店铺键需为 1–32 位小写字母、数字或 -'};
+  if(!form.question.trim()||form.question!==form.question.trim()||form.question.length>2000)
+    return {field:'question',message:'问题需为 1–2000 字且首尾无空格'};
+  if(!calendarDate(form.period_from)||!calendarDate(form.period_to))
+    return {field:'period_from',message:'期间需为有效日期（YYYY-MM-DD）'};
+  if(form.period_from>form.period_to)
+    return {field:'period_to',message:'期间止不得早于期间起'};
+  const skus=splitSkus(form.skus);
+  if(skus.length>20) return {field:'skus',message:'SKU 列表最多 20 个'};
+  if(!skus.every(sku=>TURN_SKU.test(sku)))
+    return {field:'skus',message:'SKU 需形如 shop/sku（小写字母、数字、-_.），以逗号或空白分隔'};
+  if(new Set(skus).size!==skus.length) return {field:'skus',message:'SKU 列表不得重复'};
+  return null;
+}
+
+export function agentTurnBodyFromForm(form:R5AgentForm):R5AgentTurnInput{
+  const skus=splitSkus(form.skus);
+  return {
+    shop_key:form.shop_key,
+    question:form.question,
+    period_from:form.period_from,
+    period_to:form.period_to,
+    ...(skus.length>0?{skus}:{}),
   };
 }

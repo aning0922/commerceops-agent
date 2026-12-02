@@ -106,3 +106,80 @@ export const R5_EMPTY_FORM:R5DraftForm={
   source_kind:'profit',
   source_ref:'',
 };
+
+/** M-04 `POST /api/v5/r5/agent/turns` wire types (`application/r5/agent/http_contracts.py`);
+ *  every rendered field is parsed from the strict response, never derived locally. */
+
+export type R5AgentStatus=
+  'complete'|'clarify'|'unsupported'|'insufficient_evidence'|'invalid_response'|
+  'source_incomplete'|'access_denied'|'budget_exceeded'|'timeout'|'tool_denied';
+export const R5_AGENT_STATUSES:readonly R5AgentStatus[]=[
+  'complete','clarify','unsupported','insufficient_evidence','invalid_response',
+  'source_incomplete','access_denied','budget_exceeded','timeout','tool_denied',
+];
+
+export type R5AgentEvidenceMode='offline_stub'|'actual_provider';
+export type R5AgentToolName=
+  'commerce.read_products'|'commerce.read_orders'|'commerce.read_inventory'|
+  'reports.read'|'r5.read_profit';
+export type R5AgentDomain='profit'|'orders'|'inventory'|'catalog'|'reports';
+
+export type R5AgentTrace={
+  tool_call_id:string;
+  name:R5AgentToolName;
+  args_hash:string;
+  domain:R5AgentDomain;
+  based_on:string[];
+  result_ref:string;
+};
+
+export type R5AgentClaim={kind:'fact'|'compare';refs:string[]};
+
+export type R5AgentBudget={model_calls_limit:number;tool_calls_limit:number;elapsed_ms:number};
+
+export type R5AgentTurn={
+  schema_version:'r5-agent-v1';
+  server_time:string;
+  trace_id:string;
+  status:R5AgentStatus;
+  run_id:string;
+  model_calls:number;
+  tool_calls:number;
+  scanned_rows:number;
+  evidence_mode:R5AgentEvidenceMode;
+  traces:R5AgentTrace[];
+  claims:R5AgentClaim[];
+  evidence_refs:string[];
+  budget:R5AgentBudget;
+  stop_reason:string|null;
+  observer_error:string|null;
+};
+
+/** Request input only; `shop_key` is the deployment's `external_shop_key` and is re-checked by
+ *  the server against the session's shop grants. */
+export type R5AgentTurnInput={
+  shop_key:string;
+  question:string;
+  period_from:string;
+  period_to:string;
+  skus?:string[];
+};
+
+export type R5AgentForm={
+  shop_key:string;
+  question:string;
+  period_from:string;
+  period_to:string;
+  skus:string;
+};
+
+export const R5_EMPTY_AGENT_FORM:R5AgentForm={
+  shop_key:'',
+  question:'',
+  period_from:'',
+  period_to:'',
+  skus:'',
+};
+
+/** Last failed Agent request as rendered: server status/code/trace only, never a result. */
+export type R5AgentFailure={code:string;status:number;traceId:string|null};
