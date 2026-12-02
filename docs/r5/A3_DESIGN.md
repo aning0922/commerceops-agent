@@ -176,8 +176,8 @@ loop 的全部校验；第二个工具的选择逻辑读取第一个结果摘要
   `MODEL_INVALID`。
 - 发送前经 `Admission.reserve`（同 M3 预算纪律）；请求体与既有解释器同形
   （固定模型、`thinking disabled`、`stream=false`、`json_object`、`max_tokens=2048`）。
-- prompt 版本固定 `r5-agent-tool-v5`（批 12：新增时间参数必须落在 context 期间内、
-  不得把“上月/本月”解释为期间外月份；旧 v1–v4 grant 预期 mismatch，换窗换版须新签 grant）；
+- prompt 版本固定 `r5-agent-tool-v6`（批 14：每条 claim 的 refs ≤2，超出拆条；claims refs 并集等于 evidence_refs。批 12：新增时间参数必须落在 context 期间内、
+  不得把“上月/本月”解释为期间外月份；旧 v1–v5 grant 预期 mismatch，换窗换版须新签 grant）；
   目录与结果摘要序列化限长 48 KB。
   系统提示显式声明（不放宽任何上限）：订单窗口跨度 ≤30 天、SKU 总数 ≤100、
   单轮 ≤3 次模型决策、≤4 次工具调用、≤10000 扫描行、利润期间 ⊆ 上下文且 ≤30 天；
