@@ -1351,3 +1351,19 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
 ### 32.4 合规
 
 零真实模型调用、未读 key、无网络、未 push/PR/CI；旧 v1–v5 grant 预期 mismatch，窗口 14 须新签 v6 grant。
+
+---
+
+## 33. 第十四窗口常量（受测 SHA `6a7b77b`）
+
+**受测 SHA**：`6a7b77bd2f0e3bce7c5b8c110781efdd7fd874c9`（tree `0c7f463cd763bc311562d0152cf5c135e733cdda`，分支同上）
+**增量**：`87e37ad..0b1b40d`（3 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-02 11:45–12:45 = UTC 03:45–04:45Z（第十四窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-02T03:45/04:45Z`；其他逻辑零改动。
+- 测试 fixtures：INSIDE=04:15Z、AFTER=05:15Z、outside=05:45Z、moments=04:15/05:15Z；
+  shifted-window grant 改为 `hour=5`；BEFORE 仍 11-28。
+- 新签署 v6 grant `~/.config/commerceops/r5-g5-grant-20261202.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 254 passed / 8 deselected；ruff/format/mypy/check_docs 0。
+  零真实调用、未 push。
