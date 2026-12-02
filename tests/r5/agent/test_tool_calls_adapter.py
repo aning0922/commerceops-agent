@@ -134,7 +134,7 @@ def test_live_construction_requires_effective_u01_window() -> None:
     with pytest.raises(U01NotEffective):
         _adapter(_handler(CALL, []), offline_transport=None)
     # 签单窗口之外的 grant（时钟在窗口前/后）在构造时即拒绝，与真实日期无关。
-    outside = lambda: datetime(2026, 12, 2, 5, 45, tzinfo=UTC)  # noqa: E731
+    outside = lambda: datetime(2026, 12, 2, 5, 30, tzinfo=UTC)  # noqa: E731
     with pytest.raises(U01NotEffective):
         _adapter(_handler(CALL, []), offline_transport=None, grant=_grant(), clock=outside)
 
