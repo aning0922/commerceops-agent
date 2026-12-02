@@ -129,6 +129,24 @@ def test_agent_assertions_cover_gate_shape() -> None:
 
 
 @pytest.mark.offline
+def test_agent_assertions_two_domains_accepts_any_pair_but_not_one() -> None:
+    def body(*domains: str) -> dict[str, Any]:
+        return {
+            "status": "complete",
+            "evidence_mode": "offline_stub",
+            "traces": [{"domain": domain} for domain in domains],
+            "claims": [{"kind": "fact", "refs": ["a" * 64]}],
+            "evidence_refs": ["a" * 64],
+        }
+
+    assert runbook.agent_assertions(body("inventory", "orders"))["two_domains"] is True
+    assert runbook.agent_assertions(body("profit", "inventory"))["two_domains"] is True
+    assert runbook.agent_assertions(body("inventory"))["two_domains"] is False
+    assert runbook.agent_assertions(body())["two_domains"] is False
+    assert runbook.agent_assertions(body("inventory", "inventory"))["two_domains"] is False
+
+
+@pytest.mark.offline
 def test_evidence_payload_is_bounded_and_secret_free(tmp_path: Path) -> None:
     body = _agent_body() | {
         "run_id": "r",

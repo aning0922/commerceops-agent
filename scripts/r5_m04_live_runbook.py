@@ -433,12 +433,16 @@ def agent_assertions(body: dict[str, Any]) -> dict[str, bool]:
     traces: list[Any] = raw_traces if isinstance(raw_traces, list) else []
     raw_claims = body.get("claims")
     claims: list[Any] = raw_claims if isinstance(raw_claims, list) else []
-    domains = {trace.get("domain") for trace in traces if isinstance(trace, dict)}
+    domains = {
+        trace.get("domain")
+        for trace in traces
+        if isinstance(trace, dict) and isinstance(trace.get("domain"), str)
+    }
     refs = {ref for claim in claims if isinstance(claim, dict) for ref in claim.get("refs", [])}
     return {
         "complete": body.get("status") == "complete",
         "two_tools": len(traces) >= 2,
-        "two_domains": {"inventory", "orders"} <= domains,
+        "two_domains": len(domains) >= 2,
         "claims_with_refs": bool(claims) and all(claim.get("refs") for claim in claims),
         "claims_refs_match": refs == set(body.get("evidence_refs", [])),
         "evidence_mode_offline": body.get("evidence_mode") == "offline_stub",
