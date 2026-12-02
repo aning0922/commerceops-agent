@@ -69,21 +69,37 @@ uv run python -m scripts.r5_m04_live_runbook --mode live --start-pg --live-execu
   "error": null | {"code": ...},
   "assertions": {"complete","two_tools","two_domains","claims_with_refs",
                  "claims_refs_match","evidence_mode_offline"},
-  "provider": {"actual_provider_requests": 0, "key_read": false}
+  "provider": {"actual_provider_requests": 0|N|null,
+               "actual_provider_requests_source": "...",
+               "key_read": true|false|null, "key_read_source": "...",
+               "not_captured": []}
 }
 ```
 
 不落问题原文（只存 SHA-256）、不落 cookie/CSRF、不落 key 内容或模型提示词。
 
+**provider 字段按实际路径取值（P1-01 修复）**：
+
+| 路径 | `actual_provider_requests` | `key_read` |
+|---|---|---|
+| `offline_stub` | `0`（source=offline_stub） | `false` |
+| live 但未发请求（窗口 ACTIVE 且无 `--live-execute`） | `0`（no_request_sent） | `false` |
+| live 发送但窗口非 ACTIVE | `0`（window_not_active；端点不会构造适配器） | `false` |
+| live 且窗口 ACTIVE，HTTP 200 `actual_provider` | 台账新增条目数（`ledger_calls_delta`）；与 `model_calls` 不一致或台账不可读时：complete 回退 `response.model_calls`，否则 `null` + `not_captured` | `true`（适配器已构造，key 文件已读取） |
+| live 且窗口 ACTIVE，503 `MODEL_NOT_ENABLED` | 台账新增条目数（不可读则 `0`，该路径不构造适配器） | `null` + `not_captured`（构造失败可能在读 key 之后，无法分辨） |
+| live 且窗口 ACTIVE，其他 5xx | 台账新增条目数，不可读则 `null` + `not_captured` | `null` + `not_captured` |
+
+`not_captured` 列出无法精确获取的字段；此类字段一律 `null`，绝不写 `0/false` 冒充。
+
 ## 4. 本批证据（2026-12-02）
 
-证据由已提交运行器生成，JSON 内 `git_head=edbddc1`、`git_tree=386cc34`（含运行器/测试/文档的尖端）。
+证据由已提交运行器生成，JSON 内 `git_head=c9aecc4`、`git_tree=cdb082c`（含 P1-01 修复的运行器/测试）。
 
 | 运行 | 证据文件（`runtime/r5_m04_live/evidence/`） | 结果 |
 |---|---|---|
-| stub 全链 | `m04l-20261202T105326Z-offline_stub.json` | HTTP 200；`complete`；2 traces（inventory+orders）；claims 引用与 `evidence_refs` 一致；`evidence_mode=offline_stub`；断言全 true |
-| live 缺配置 | `m04l-20261202T105337Z-live.json` | HTTP 503；`MODEL_NOT_ENABLED`；`window_status=null`；provider 0 |
-| live 窗口 EXPIRED | `m04l-20261202T105347Z-live.json` | HTTP 503；`MODEL_NOT_ENABLED`；`window_status=EXPIRED`；key 路径不存在且未创建；provider 0 |
+| stub 全链 | `m04l-20261202T111012Z-offline_stub.json` | HTTP 200；`complete`；2 traces（inventory+orders）；claims 引用与 `evidence_refs` 一致；`evidence_mode=offline_stub`；断言全 true |
+| live 缺配置 | `m04l-20261202T111017Z-live.json` | HTTP 503；`MODEL_NOT_ENABLED`；`window_status=null`；provider 0 |
+| live 窗口 EXPIRED | `m04l-20261202T111021Z-live.json` | HTTP 503；`MODEL_NOT_ENABLED`；`window_status=EXPIRED`；key 路径不存在且未创建；provider 0 |
 
 `gate-grant.json` 是按已签窗口常量构造的**门禁用测试夹具**（`window_id=gate-test-not-an-authorization`），
 不是授权文件；仅用于证明“窗口检查先于 key/pricing/ledger，且拒绝时 503 不降级”。

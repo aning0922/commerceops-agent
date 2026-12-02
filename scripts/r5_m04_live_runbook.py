@@ -445,6 +445,115 @@ def agent_assertions(body: dict[str, Any]) -> dict[str, bool]:
     }
 
 
+def ledger_calls(path: Path | None) -> int | None:
+    """只读台账条目数；文件缺失/不可解析返回 None（不猜测）。"""
+
+    if path is None:
+        return None
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    calls = raw.get("calls")
+    return len(calls) if isinstance(calls, list) else None
+
+
+def provider_evidence(
+    *,
+    mode: str,
+    decision: str,
+    window_status: str | None,
+    http_status: int,
+    body: dict[str, Any],
+    ledger_before: int | None,
+    ledger_after: int | None,
+) -> dict[str, Any]:
+    """按实际路径产出 provider 字段；无法精确获取写 null 并标注 not_captured。
+
+    - offline_stub / 未发请求 / 窗口非 ACTIVE：0/false（端点不会构造模型适配器）。
+    - live 且窗口 ACTIVE（仅 --live-execute 会发送）：
+      * 200 且 actual_provider：请求数以台账新增条目为准；与 model_calls 不一致或
+        台账不可读时按 complete 回退 response.model_calls，否则 null+not_captured；
+        key_read=true（构造适配器时已读取 key 文件）。
+      * MODEL_NOT_ENABLED：适配器未构造，请求数=台账新增（不可读则 0）；
+        key_read=null（构造失败可能在读 key 之后，无法分辨）。
+      * 其他 5xx：请求数取台账新增（不可读则 null）；key_read=null。
+    """
+
+    delta = (
+        ledger_after - ledger_before
+        if ledger_before is not None and ledger_after is not None
+        else None
+    )
+    if delta is not None and delta < 0:
+        delta = None
+    if mode == "offline_stub":
+        return {
+            "actual_provider_requests": 0,
+            "actual_provider_requests_source": "offline_stub",
+            "key_read": False,
+            "read_flag_source": "offline_stub",
+            "not_captured": [],
+        }
+    if decision == "refused_active_window":
+        return {
+            "actual_provider_requests": 0,
+            "actual_provider_requests_source": "no_request_sent",
+            "key_read": False,
+            "read_flag_source": "no_request_sent",
+            "not_captured": [],
+        }
+    if window_status != "ACTIVE":
+        return {
+            "actual_provider_requests": 0,
+            "actual_provider_requests_source": "window_not_active",
+            "key_read": False,
+            "read_flag_source": "window_not_active",
+            "not_captured": [],
+        }
+    error = body.get("error") if isinstance(body.get("error"), dict) else {}
+    error_code = error.get("code") if isinstance(error, dict) else None
+    model_calls = body.get("model_calls")
+    if http_status == 200 and body.get("evidence_mode") == "actual_provider":
+        requests = delta
+        source = "ledger_calls_delta"
+        not_captured: list[str] = []
+        if delta is not None and isinstance(model_calls, int) and delta != model_calls:
+            requests, source = None, "ledger_vs_model_calls_mismatch"
+        elif requests is None and body.get("status") == "complete" and isinstance(model_calls, int):
+            requests, source = model_calls, "response.model_calls"
+        if requests is None:
+            not_captured.append("actual_provider_requests")
+        return {
+            "actual_provider_requests": requests,
+            "actual_provider_requests_source": source,
+            "key_read": True,
+            "read_flag_source": "actual_provider_adapter",
+            "not_captured": not_captured,
+        }
+    if error_code == "MODEL_NOT_ENABLED":
+        return {
+            "actual_provider_requests": delta if delta is not None else 0,
+            "actual_provider_requests_source": "ledger_calls_delta"
+            if delta is not None
+            else "model_not_enabled_path",
+            "key_read": None,
+            "read_flag_source": "adapter_construction_unknown",
+            "not_captured": ["key_read"],
+        }
+    return {
+        "actual_provider_requests": delta,
+        "actual_provider_requests_source": "ledger_calls_delta"
+        if delta is not None
+        else "not_captured",
+        "key_read": None,
+        "read_flag_source": "not_captured",
+        "not_captured": ["actual_provider_requests", "key_read"] if delta is None else ["key_read"],
+    }
+
+
 def evidence_payload(
     *,
     mode: str,
@@ -453,6 +562,7 @@ def evidence_payload(
     body: dict[str, Any],
     request_body: dict[str, Any],
     window_status: str | None,
+    provider: dict[str, Any],
     started_at: str,
     finished_at: str,
 ) -> dict[str, Any]:
@@ -495,7 +605,7 @@ def evidence_payload(
         "agent": agent,
         "error": error,
         "assertions": agent_assertions(body) if http_status == 200 else {},
-        "provider": {"actual_provider_requests": 0, "key_read": False},
+        "provider": provider,
     }
     return evidence
 
@@ -559,10 +669,14 @@ def run(args: argparse.Namespace) -> int:
                 now=datetime.now(UTC),
                 live_execute=args.live_execute,
             )
+            ledger_before: int | None = None
+            ledger_after: int | None = None
             if decision == "refused_active_window":
                 body: dict[str, Any] = {}
                 status = 0
             else:
+                if args.mode == "live":
+                    ledger_before = ledger_calls(ledger)
                 response = call_turns(
                     port=port,
                     token=harness.token,
@@ -571,6 +685,17 @@ def run(args: argparse.Namespace) -> int:
                 )
                 status = response.status_code
                 body = response.json()
+                if args.mode == "live":
+                    ledger_after = ledger_calls(ledger)
+            provider = provider_evidence(
+                mode=args.mode,
+                decision=decision,
+                window_status=window_status,
+                http_status=status,
+                body=body,
+                ledger_before=ledger_before,
+                ledger_after=ledger_after,
+            )
             finished_at = datetime.now(UTC).isoformat()
             evidence = evidence_payload(
                 mode=args.mode,
@@ -584,6 +709,7 @@ def run(args: argparse.Namespace) -> int:
                     "period_to": PERIOD_TO,
                 },
                 window_status=window_status,
+                provider=provider,
                 started_at=started_at,
                 finished_at=finished_at,
             )

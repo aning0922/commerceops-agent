@@ -151,18 +151,167 @@ def test_evidence_payload_is_bounded_and_secret_free(tmp_path: Path) -> None:
             "period_to": runbook.PERIOD_TO,
         },
         window_status=None,
+        provider=runbook.provider_evidence(
+            mode="offline_stub",
+            decision="send",
+            window_status=None,
+            http_status=200,
+            body=body,
+            ledger_before=None,
+            ledger_after=None,
+        ),
         started_at=datetime.now(UTC).isoformat(),
         finished_at=datetime.now(UTC).isoformat(),
     )
     assert evidence["schema_version"] == runbook.EVIDENCE_SCHEMA
     assert evidence["assertions"] and all(evidence["assertions"].values())
-    assert evidence["provider"] == {"actual_provider_requests": 0, "key_read": False}
+    assert evidence["provider"] == {
+        "actual_provider_requests": 0,
+        "actual_provider_requests_source": "offline_stub",
+        "key_read": False,
+        "read_flag_source": "offline_stub",
+        "not_captured": [],
+    }
     text = json.dumps(evidence)
     assert runbook.QUESTION not in text
     assert "X-CSRF-Token" not in text
     assert evidence["request"]["question_sha256"] == (
         hashlib.sha256(runbook.QUESTION.encode()).hexdigest()
     )
+
+
+def _fake_ledger(tmp_path: Path, calls: int) -> Path:
+    path = tmp_path / f"ledger-{calls}.json"
+    path.write_text(json.dumps({"calls": [{"index": i} for i in range(calls)]}))
+    return path
+
+
+@pytest.mark.offline
+def test_ledger_calls_snapshot_is_read_only_and_tolerant(tmp_path: Path) -> None:
+    assert runbook.ledger_calls(None) is None
+    assert runbook.ledger_calls(tmp_path / "missing.json") is None
+    broken = tmp_path / "broken.json"
+    broken.write_text("{}")
+    assert runbook.ledger_calls(broken) is None
+    assert runbook.ledger_calls(_fake_ledger(tmp_path, 3)) == 3
+
+
+@pytest.mark.offline
+def test_provider_evidence_offline_and_no_request_are_zero_false() -> None:
+    offline = runbook.provider_evidence(
+        mode="offline_stub",
+        decision="send",
+        window_status=None,
+        http_status=200,
+        body=_agent_body(),
+        ledger_before=None,
+        ledger_after=None,
+    )
+    assert offline["actual_provider_requests"] == 0
+    assert offline["key_read"] is False
+    assert offline["not_captured"] == []
+    refused = runbook.provider_evidence(
+        mode="live",
+        decision="refused_active_window",
+        window_status="ACTIVE",
+        http_status=0,
+        body={},
+        ledger_before=None,
+        ledger_after=None,
+    )
+    assert refused["actual_provider_requests"] == 0
+    assert refused["key_read"] is False
+    inactive = runbook.provider_evidence(
+        mode="live",
+        decision="send",
+        window_status="EXPIRED",
+        http_status=503,
+        body={"error": {"code": "MODEL_NOT_ENABLED"}},
+        ledger_before=None,
+        ledger_after=None,
+    )
+    assert inactive["actual_provider_requests"] == 0
+    assert inactive["key_read"] is False
+
+
+@pytest.mark.offline
+def test_provider_evidence_live_active_complete_uses_ledger_delta() -> None:
+    body = _agent_body() | {"evidence_mode": "actual_provider", "model_calls": 2}
+    provider = runbook.provider_evidence(
+        mode="live",
+        decision="send",
+        window_status="ACTIVE",
+        http_status=200,
+        body=body,
+        ledger_before=1,
+        ledger_after=3,
+    )
+    assert provider["actual_provider_requests"] == 2
+    assert provider["actual_provider_requests_source"] == "ledger_calls_delta"
+    assert provider["key_read"] is True
+    assert provider["not_captured"] == []
+
+
+@pytest.mark.offline
+def test_provider_evidence_live_active_mismatch_is_not_captured() -> None:
+    body = _agent_body() | {"evidence_mode": "actual_provider", "model_calls": 3}
+    provider = runbook.provider_evidence(
+        mode="live",
+        decision="send",
+        window_status="ACTIVE",
+        http_status=200,
+        body=body,
+        ledger_before=1,
+        ledger_after=3,
+    )
+    assert provider["actual_provider_requests"] is None
+    assert provider["actual_provider_requests_source"] == "ledger_vs_model_calls_mismatch"
+    assert "actual_provider_requests" in provider["not_captured"]
+    assert provider["key_read"] is True
+
+
+@pytest.mark.offline
+def test_provider_evidence_live_active_model_not_enabled_keeps_key_unknown() -> None:
+    provider = runbook.provider_evidence(
+        mode="live",
+        decision="send",
+        window_status="ACTIVE",
+        http_status=503,
+        body={"error": {"code": "MODEL_NOT_ENABLED"}},
+        ledger_before=4,
+        ledger_after=4,
+    )
+    assert provider["actual_provider_requests"] == 0
+    assert provider["key_read"] is None
+    assert provider["not_captured"] == ["key_read"]
+
+
+@pytest.mark.offline
+def test_provider_evidence_live_active_without_ledger_falls_back_honestly() -> None:
+    complete = _agent_body() | {"evidence_mode": "actual_provider", "model_calls": 1}
+    provider = runbook.provider_evidence(
+        mode="live",
+        decision="send",
+        window_status="ACTIVE",
+        http_status=200,
+        body=complete,
+        ledger_before=None,
+        ledger_after=None,
+    )
+    assert provider["actual_provider_requests"] == 1
+    assert provider["actual_provider_requests_source"] == "response.model_calls"
+    failed = _agent_body() | {"evidence_mode": "actual_provider", "status": "timeout"}
+    provider = runbook.provider_evidence(
+        mode="live",
+        decision="send",
+        window_status="ACTIVE",
+        http_status=200,
+        body=failed,
+        ledger_before=None,
+        ledger_after=None,
+    )
+    assert provider["actual_provider_requests"] is None
+    assert "actual_provider_requests" in provider["not_captured"]
 
 
 @pytest.mark.offline
@@ -218,6 +367,15 @@ def test_owned_pg_full_chain_via_testclient(tmp_path: Path) -> None:
                 "period_to": runbook.PERIOD_TO,
             },
             window_status=None,
+            provider=runbook.provider_evidence(
+                mode="offline_stub",
+                decision="send",
+                window_status=None,
+                http_status=200,
+                body=body,
+                ledger_before=None,
+                ledger_after=None,
+            ),
             started_at=datetime.now(UTC).isoformat(),
             finished_at=datetime.now(UTC).isoformat(),
         )
