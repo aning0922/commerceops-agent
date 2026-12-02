@@ -116,3 +116,13 @@ uv run python -m scripts.r5_m04_live_runbook --mode live --start-pg --live-execu
 - 本批零真实模型/平台调用；`live` 正向运行须 S0 在签名 U-01 窗口内执行并另行留证。
 - 运行器不写业务审批/执行/库存数据；仅创建测试组织/会话/店铺与授权行。
 - 不 push/PR/CI；不改 M-04 冻结代码；如未来确需 `infrastructure/**` 改动，另申请授权。
+
+## 7. M-04L2 修复（窗口 14 live 联调后）
+
+- 运行时利润源改为**完整变体**：在 `load_profit_source` 结果上补齐 `shop-a/sku-a3` 成本
+  （`unit_cost=100`、TWD、`imported_synthetic`、`digest=b*64/row=2`），保留 600 全店头程分摊；
+  与 G5 批 7 `shop_a_complete_source` 同实现（测试 helper 已改为复用 `complete_profit_source`）。
+- 注册表利润工具接 A3 已验**跨源别名端口**（`sku/shop-a/100/p→shop-a/sku-a1`、
+  `sku/shop-a/101/p→shop-a/sku-a2`，结果键映射回模型请求键）；窗口 14 模型的实际参数
+  （2026-10、两 commerce 夹具 SKU）现返回 `complete` 且 `contribution.completeness=COMPLETE`。
+- 未改金标 bundle/哈希、窗口常量、HTTP 契约或 `loop.py`；离线 stub 全链不变。
