@@ -77,11 +77,13 @@ uv run python -m scripts.r5_m04_live_runbook --mode live --start-pg --live-execu
 
 ## 4. 本批证据（2026-12-02）
 
+证据由已提交运行器生成，JSON 内 `git_head=edbddc1`、`git_tree=386cc34`（含运行器/测试/文档的尖端）。
+
 | 运行 | 证据文件（`runtime/r5_m04_live/evidence/`） | 结果 |
 |---|---|---|
-| stub 全链 | `m04l-20261202T104522Z-offline_stub.json` | HTTP 200；`complete`；2 traces（inventory+orders）；claims 引用与 `evidence_refs` 一致；`evidence_mode=offline_stub`；断言全 true |
-| live 缺配置 | `m04l-20261202T104536Z-live.json` | HTTP 503；`MODEL_NOT_ENABLED`；`window_status=null`；provider 0 |
-| live 窗口 EXPIRED | `m04l-20261202T104541Z-live.json` | HTTP 503；`MODEL_NOT_ENABLED`；`window_status=EXPIRED`；key 路径不存在且未创建；provider 0 |
+| stub 全链 | `m04l-20261202T105326Z-offline_stub.json` | HTTP 200；`complete`；2 traces（inventory+orders）；claims 引用与 `evidence_refs` 一致；`evidence_mode=offline_stub`；断言全 true |
+| live 缺配置 | `m04l-20261202T105337Z-live.json` | HTTP 503；`MODEL_NOT_ENABLED`；`window_status=null`；provider 0 |
+| live 窗口 EXPIRED | `m04l-20261202T105347Z-live.json` | HTTP 503；`MODEL_NOT_ENABLED`；`window_status=EXPIRED`；key 路径不存在且未创建；provider 0 |
 
 `gate-grant.json` 是按已签窗口常量构造的**门禁用测试夹具**（`window_id=gate-test-not-an-authorization`），
 不是授权文件；仅用于证明“窗口检查先于 key/pricing/ledger，且拒绝时 503 不降级”。
