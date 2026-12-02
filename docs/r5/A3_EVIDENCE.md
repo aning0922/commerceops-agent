@@ -1367,3 +1367,53 @@ frontend/entrypoints/CI/锁、`deepseek.py`。
   key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
 - Gate：`tests/r5` 254 passed / 8 deselected；ruff/format/mypy/check_docs 0。
   零真实调用、未 push。
+
+
+---
+
+## 34. prompt v7：claim arity 规则（受测 SHA `8dcb547`）
+
+**受测 SHA**：`8dcb547a8760a37e52509e8b6cee3f369b737d89`（tree `5fb6f381e06ca1c9c731d7b580a7a4f4b572782b`，分支同上）；**尖端**：`ff16e7457e8133c1ab73f9a65a72f89534efe80b`（仅设计文档）。
+**授权**：批 15（父会话 2026-12-02，用户已批准）。**证据补录提交**：本文件所在提交。
+**触发**：窗口 14（源码 `33ebb4e`）final 完整产出 845 tokens、18 条 `evidence_refs`，
+claims 2–5 把 2 个 refs 放进 `fact` claim，违反 `Claim.arity`（`fact` 恰好 1、
+`compare` 恰好 2，M3 合同不改）→ `INVALID_CLAIM_ARITY`（`value_error@final.claims.2..5`）。
+
+### 34.1 改动
+
+- `tool_ledger.py`：`TOOLS_PROMPT_VERSION = "r5-agent-tool-v7"`。
+- `tool_calls.py` SYSTEM_PROMPT 新增（原文）：
+  “`fact` claim 必须恰好 1 个 ref；`compare` claim 必须恰好 2 个 refs（同一 SKU 与指标、两个不同期间）。”
+  “引用多个事实时，写成多条 `fact` claim（每条 1 个 ref）；”
+  保留：“所有 claim 的 refs 并集必须等于 evidence_refs（不得遗漏、不得重复）。”
+  移除 v6 的“每条 claim 的 refs 最多 2 条 / 每条 1–2 个 refs”表述（与 arity 冲突）。
+- 未改 M3 契约（`Claim.arity`）、loop 校验、工具集、上限、tokenizer、预算。
+
+### 34.2 测试
+
+- `test_model_tools.py`：`TOOLS_PROMPT_VERSION == "r5-agent-tool-v7"`；新增 `fact`/`compare`
+  arity 原文与“多条 fact”断言；JSON 结构要求不变。
+- `test_g5_ledger.py`：台账 `prompt_version` 期望 v7。
+- `test_g5_preflight.py`：grant fixture 走常量，预检版本期望随之为 v7。
+- 离线 `--scenario cross-domain`：complete、model_calls=3、tool_calls=2、scanned_rows=8，
+  轨迹与摘要逐字段不变。
+
+### 34.3 Gate（绑定 `8dcb547`）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 254 passed / 8 deselected | 1.30s |
+| 离线跨域 | `uv run --frozen python -m scripts.r5_agent_demo --scenario cross-domain` | 0 | complete / 3 决策 / 2 工具 / 8 行 | — |
+| P2/P204 回归 | `… tests/test_p204_tokens_routing.py tests/test_model_explanation.py tests/test_model_explanation_prompt_version.py -m offline -q` | 0 | 220 passed | 23.44s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.36s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4999 passed / **2 failed** / 784 deselected | 1074.28s（03:51:15→04:09:11Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata
+（`test_midnight_fallback_uses_first_midnight_not_current_fold`）；
+② A5 分支外部历史扫描失配（`test_approved_actual_history_findings_are_exact_and_git_only`，A3 blocking=0）。
+
+### 34.4 合规
+
+零真实模型调用、未读 key、无网络、未 push/PR/CI；旧 v1–v6 grant 预期 mismatch，窗口 15 须新签 v7 grant。
