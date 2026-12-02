@@ -199,3 +199,42 @@
 - **NOT_RUN**：N01 live（同 §3.1 原因）；真实模型 live（U-01 未配置）；Hosted/push/PR/生产。
 - **资源**：容器 `r5a5agent-20261202-pg` Exited(0)、卷保留；13100/18181/18182 关闭；临时凭据删除；
   harness 副本在证据目录；未 push/PR/CI/模型调用。
+
+---
+
+## 10. A5D 依赖升级（next 16.4.6，清 audit）
+
+**受测代码 SHA**：`c5e2d90`（tree `3d95734`；其后仅文档）｜**授权**：
+`CONSTRUCTION_AUTHORIZATION_ADDENDUM_A5D_NEXT_2026-12-03.md`（APPROVED）
+**证据目录（仓库外）**：`~/Library/Application Support/Claude-3p/side-session-notes/local_2a62ea43-16a3-4b1a-a27f-f880f093ad8f/a5_evidence_agent_c5e2d90/`
+
+| 项 | 升级前 | 升级后 |
+|---|---|---|
+| `next` | 16.4.2 | **16.4.6** |
+| `npm audit --audit-level=low` | exit 1，1 moderate（next 16.0.0–16.4.4，7 条 GHSA，fix=16.4.6） | **exit 0，found 0 vulnerabilities** |
+| `@next/env` / 8 个 `@next/swc-*` | 16.4.2 | 16.4.6（仅 next 传递依赖，同步升级） |
+
+锁文件最小化（A5D-G3）：对比升级前后 `package-lock.json`，变更/新增/删除包共 10 个
+（`next`、`@next/env`、`@next/swc-{darwin-arm64,darwin-x64,linux-arm64-gnu,linux-arm64-musl,
+linux-x64-gnu,linux-x64-musl,win32-arm64-msvc,win32-x64-msvc}`），无新增/删除条目，无其他依赖漂移；
+无 16.4.6 兼容性修正（typecheck/build/全部测试一次通过）。
+
+| Gate | 命令 | 结果 |
+|---|---|---|
+| A5D-G1 | `npm audit --audit-level=low` | **0 vulnerabilities**（exit 0） |
+| A5D-G2 typecheck | `npm --prefix frontend run typecheck` | 0 |
+| A5D-G2 build | `npm --prefix frontend run build` | 0（首跑即过，安全公告不再阻断；路由含 `/r5/[[...path]]`） |
+| A5D-G2 contract | `npm --prefix frontend run test:contract` | **90 passed**（8.3s） |
+| A5D-G2 V4 Web | `npm --prefix frontend run test:web` | **13 passed**（17.2s） |
+| A5D-G2 B04 | `playwright test --config playwright.b04-offline.config.ts` | **8 passed**（27.4s） |
+| A5D-G2 agent live | `R5_SOURCE_SHA=c5e2d90 uv run --frozen python /tmp/r5-a5-agent-20261202/run_evidence.py` | **M2 1 / M1 1 / 既有 A5 套件 7 passed** |
+| A5D-G2 纯测试 | `node --test frontend/v41-tests/*.test.mjs` | **105 passed / 0 failed** |
+| 文档 | `uv run --frozen python -m scripts.check_docs` | 见本轮复跑 |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | dir 0 / index 0 / git blocking 0 |
+
+升级轮 live 关键值（绑定 `c5e2d90`）：A5-M1 `complete`/`offline_stub`、`tool_calls=2`、两域
+`inventory/orders`、claims 2 条（引用=evidence_refs）、`model_calls=3`、`elapsed_ms=299`、
+`trace_id=2d7565…`；三视口 `scrollWidth=innerWidth`；A5-M2 503 `MODEL_NOT_ENABLED`、
+首次失败后无自动重试、手动重试计数 2。
+
+未改业务逻辑/后端，未 push/PR/CI，零真实模型调用；回归改写的 tracked `frontend/evidence/**` 已恢复。
