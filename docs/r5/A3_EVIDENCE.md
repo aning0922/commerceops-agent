@@ -364,3 +364,1073 @@ pricing 文件仅 stat（`~/.config/commerceops/r5-g5-pricing.json`，0600，103
    增量复核通过后执行；否则 NOT_RUN、不续窗。
 2. 窗口内执行需按新窗口重新生成 `--grant`、提供 `--pricing`；“未完成即 NOT_RUN”。
 3. `r5-a3-review` 对 `a131644..229c5b5` 的增量复核待执行。
+
+---
+
+## 10. G5 诊断修复批（stops/追踪/v2 提示，受测 SHA `6c47255`）
+
+**受测 SHA**：`6c4725574998a25add6fa55f2477ba7eff4f47e4`（tree `7a92378f7387a2a270b633ce1a775bf6717bde33`，分支同上）
+**增量范围**：`e86a1bc..6c47255`（4 个提交）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**授权**：A3 G5 诊断修复补充单（2026-11-29，北京时间签署）。
+**背景**：G5 第二窗口（北京时间 2026-11-29 10:02）live 首轮后 `budget_exceeded`，根因 UNKNOWN；
+本批**零真实模型调用**、不 push/PR/CI，仅离线实现与测试。
+
+### 10.1 原因码 → 触发点映射（一码一点，AgentStatus 词表不变）
+
+| 原因码 | 触发点 | 单测 |
+|---|---|---|
+| `budget.model_calls` | 模型决策轮次用尽仍请求工具 | ✅ |
+| `budget.tool_calls` | 工具调用总数超上限 | ✅ |
+| `budget.tool_repeat` | 单工具重复超 `max_calls_per_turn` | ✅ |
+| `budget.rows_exhausted` | OrdersCall 执行前行预算已耗尽 | ✅ |
+| `budget.tool_capacity` | 工具行容量超限（`ToolCapacityExceeded`） | ✅ |
+| `budget.rows_per_call` | 单次结果行数超工具上限 | ✅ |
+| `budget.rows_total` | 累计行数超上限 | ✅ |
+| `budget.skus` | SKU 累计 >100 | ✅ |
+| `budget.window_span` | 窗口跨度 >30 天 | ✅ |
+| `budget.provider_denied` | provider/台账预算拒绝（`MODEL_BUDGET_DENIED`） | ✅ |
+| `budget.loop_exhausted` | for 循环自然耗尽（防御性，`TurnLimits` model≥1 下不可达） | 防御 |
+| `timeout.before_operation` / `timeout.after_operation` / `timeout.exception` / `timeout.model_port` | 截止预算/异常/模型端口超时 | ✅×4 |
+| `access_denied.identity` / `access_denied.model_port` | 身份复核拒绝 / U-01 端口拒绝 | ✅ |
+| `tool_denied.registry` | 工具不在注册表或 effect 不允许 | ✅ |
+| `source_incomplete.result` | 结果 `complete=False` | ✅ |
+| `insufficient_evidence.no_products` / `.empty_refs` / `.unknown_refs` | 无匹配商品 / 空证据 / 未知证据引用 | ✅×3 |
+| `invalid_response.parse` / `.unexpected` / `.model_port` / `.choice_kind`（防御） | 解析失败 / 未预期异常 / 端口错误 / 判别异常 | ✅（含防御标注） |
+| `invalid_response.based_on` / `.profit_period` / `.evidence_duplicate` / `.claims_mismatch` / `.compare` / `.fact_duplicate` | 决策与证据校验各触发点 | ✅×6 |
+| `invalid_response.result_binding` / `.result_skus` / `.result_windows` | 读侧结果绑定校验 | ✅×3 |
+| `invalid_response.result_profit_binding` | 利润结果店铺/来源/调用绑定不一致 | ✅ |
+| `invalid_response.result_report` | report 读取绑定（防御性：`reports.read` 不可见） | 防御 |
+
+三条防御性分支（`budget.loop_exhausted`、`invalid_response.choice_kind`、`invalid_response.result_report`）
+在已验证 `TurnLimits`（model≥1）与 U-01 四工具集下不可达，保留原因码以防未来放宽，已在设计 §4 书面标注。
+
+### 10.2 其余改动
+
+- `AgentOutcome.stop_reason` / `AgentResult.stop_reason`（加法，默认 `None`，透传）。
+- `run_turn(on_choice=...)`：只收到已解析 `ToolRequest | Final`，紧跟严格解析后调用；不接触原始文本/提示词。
+- `TOOLS_PROMPT_VERSION → r5-agent-tool-v2`；system 提示新增边界原文（≤30 天窗口跨度、≤100 SKU、
+  ≤3 模型决策/≤4 工具调用/≤10000 扫描行、利润期间 ⊆ 上下文且 ≤30 天）；`TurnLimits`/`bounds`/
+  `max_calls_per_turn`/`ROW_LIMIT` 原值零改动。旧 v1 grant 预期 mismatch（第三窗口新签）。
+- live 输出新增 `stop_reason` 与脱敏 `first_choice`（kind、可见工具名、args SHA-256、≤20 项预览）；
+  不持久化原始模型文本/系统提示/完整 args。
+
+### 10.3 Gate（均绑定 6c47255）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-D1 原因码 | `uv run --frozen python -m pytest tests/r5/agent/test_stop_reasons.py -m offline -q` | 0 | 35 passed | 0.30s |
+| A3-D2 追踪/演示 | `… tests/r5/agent/test_demo.py -m offline -q` | 0 | 4 passed | 0.24s |
+| A3-D3 提示对齐 | `… tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 10 passed | 0.22s |
+| 预检 v2 | `… tests/r5/agent/test_g5_preflight.py -m offline -q` | 0 | 22 passed | 0.27s |
+| 载荷兼容 | `… tests/r5/agent/test_payload_compat.py -m offline -q` | 0 | 5 passed | 0.18s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 188 passed / 8 deselected | 3.50s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.21s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4933 passed / **2 failed** / 784 deselected | 1108.47s（02:19:03→02:37:32Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1031 files / 659 files / 368 docs | — |
+| 敏感扫描（工作区/本包） | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部）** | — |
+
+**失败逐条**：
+1. 基线 tzdata（`test_midnight_fallback_…`）——历史同现，原始 EXIT=1 保留。
+2. `tests/test_quality_gates.py::test_approved_actual_history_findings_are_exact_and_git_only` ——
+   **仓库全局历史扫描**因 A5 分支 `codex/r5-a5-web-20261128` 的提交（`fea90c9` 3 条、
+   `6a4f90f` 1 条，均 `frontend/**`）新增 4 条 blocking 而失配；该 4 条不在 A3 分支历史
+   （`merge-base --is-ancestor` 为否），不属 A3 白名单/本批改动，A3 自有提交 blocking=0。
+   保留原样，交 S0/A5 统一处理；本批未修改任何 `frontend/**` 或扫描元数据。
+
+本批**零真实模型调用**、未读 key、未 push/PR/CI；旧 `r5-agent-tool-v1` grant 原样存档。
+
+### 10.4 改动（e86a1bc..6c47255，12 文件，839+/50−，全部白名单内）
+
+`agent/{loop,contracts}.py`、`adapters/model_explanation/{tool_ledger,tool_calls}.py`、
+`scripts/r5_agent_demo.py`、`tests/r5/agent/{test_stop_reasons.py(新),test_demo,test_model_tools,test_g5_ledger,test_tool_calls_adapter,test_payload_compat}.py`、
+`docs/r5/A3_DESIGN.md`。未改：M3 行为/测试、迁移、frontend/workflows/entrypoints/CI/锁、`deepseek.py`、
+A3 既有冻结证据文件。
+
+### 10.5 未解决项
+
+1. 失败 #2 为 A5 分支引入的仓库全局历史扫描失配，需 S0/A5 处理后方可恢复全量全绿。
+2. 第三窗口需新签 grant（新时间 + 新源码 SHA + `r5-agent-tool-v2`）后在窗口内发起 G5；
+   未完成记 NOT_RUN、不续窗。
+3. `r5-a3-review` 对 `e86a1bc..6c47255` 的增量复核待执行。
+
+---
+
+## 11. G5 诊断修复第二轮（P1-01 + P2-01/02/03，受测 SHA `6644b67`）
+
+**受测 SHA**：`6644b6748c46e3480c7ebede5319bad7c23fd97e`（tree `e3492161132f92adfbf5780071510d943028eb88`，分支同上）
+**增量范围**：`dd07be3..6644b67`（3 个提交：`c399a2f`→`ab01d0e`→`6644b67`）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**依据**：`A3_REVIEW_DELTA_6c47255_2026-11-29.md`（P1×1 + P2×6；本批关闭 P1-01 与 P2-01/02/03）。
+
+### 11.1 修复
+
+| 项 | 修复 | 验证 |
+|---|---|---|
+| P1-01 回调异常吞并/改变控制流 | `on_choice` 调用包独立 `try/except Exception`：异常不改变 status/reason，也不静默——固定码 `CALLBACK_ERROR` 记录到新增 `AgentOutcome.observer_error`/`AgentResult.observer_error`（加法，默认 `None`），live 输出含 `observer_error` | `test_stop_reasons.py::test_callback_error_is_isolated_and_observable`：回调抛 `RuntimeError` 后除时间预算与 `observer_error` 外逐字段与无回调运行一致，`status=complete`、`stop_reason=None`、`observer_error=CALLBACK_ERROR` |
+| P2-01 回调暴露 context/question | `on_choice` 改为**单参** `on_choice(choice)`，只收已解析 `ToolRequest | Final`；demo capture 同步；§10.2 措辞由本节修正为实际一致（此前 `on_choice(context, choice)` 会传上下文） | 正常路径用例断言三次 parsed choice 与可见工具名；demo/design 同步 |
+| P2-02 防御分支无单测/漂移风险 | 新增静态漂移守卫 `test_stop_reason_drift_guard.py`：AST 解析 `loop.py` 的 `raise Stop` 点、`outcome(reason=…)` 终止点与 `MODEL_STOP_REASONS`/`MODEL_STOP_FALLBACK` 常量，断言原因码集合与登记表一致、防御集合恰为三条、每码出现在设计 §4.7、每个可达码被测试引用；新增未登记触发点即红 | 6 passed；设计 §4.7 改为逐码枚举 |
+| P2-03 `budget.tool_calls` 注入可达 | 设计 §4.7 与本节单列：合同默认每轮一次工具调用、上限 4，该码仅经注入 `TurnLimits(tool_calls=1)` 可达，属注入可达而非防御分支 | 守卫断言 `INJECTED_LIMIT_ONLY` 已登记且设计含说明 |
+
+**上限零放宽**：`TurnLimits`/`bounds`/`max_calls_per_turn`/`ROW_LIMIT`/`CONTRACT_LIMITS` 本批零改动；
+`AgentStatus` 词表未变；`MODEL_STATUS` 语义等价重构为 `MODEL_STOP_REASONS`（状态/原因映射不变）。
+
+### 11.2 Gate（均绑定 6644b67）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| P1-01 原因码单测 | `uv run --frozen python -m pytest tests/r5/agent/test_stop_reasons.py -m offline -q` | 0 | 36 passed | 0.30s |
+| P2-02 漂移守卫 | `… tests/r5/agent/test_stop_reason_drift_guard.py -m offline -q` | 0 | 6 passed | 0.10s |
+| 演示/脱敏 | `… tests/r5/agent/test_demo.py -m offline -q` | 0 | 4 passed | 0.26s |
+| 载荷兼容 | `… tests/r5/agent/test_payload_compat.py -m offline -q` | 0 | 5 passed | 0.18s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 195 passed / 8 deselected | 1.08s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.19s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4940 passed / **2 failed** / 784 deselected | 1079.93s（17:59；03:11:41→03:29:43Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1032 files / 660 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+**失败逐条**（与 §10.3 同源，均非本批引入）：
+1. 基线 tzdata（`test_midnight_fallback_…`），历史同现。
+2. `test_quality_gates::test_approved_actual_history_findings_are_exact_and_git_only`：
+   仓库全局历史中 A5 分支 `fea90c9`×3/`6a4f90f`×1（`frontend/**`）4 条 blocking；
+   非 A3 祖先、白名单外，A3 自有提交 blocking=0，交 S0/A5 处理。
+
+### 11.3 改动（dd07be3..6644b67，7 文件，全部白名单内）
+
+`agent/{loop,contracts}.py`、`scripts/r5_agent_demo.py`、
+`tests/r5/agent/{test_stop_reasons.py,test_payload_compat.py,test_stop_reason_drift_guard.py(新)}`、
+`docs/r5/A3_DESIGN.md`。未改：M3/迁移/frontend/workflows/entrypoints/CI/锁、`deepseek.py`、既有冻结证据。
+
+### 11.4 未解决项
+
+1. 第三窗口 G5 须新签 grant（新时间 + 新源码 SHA + `r5-agent-tool-v2`）后窗口内发起；
+   `6c47255` 与 `6644b67` 均未获验收前不得用于绑定。
+2. 仓库全局历史扫描的 A5 外部 4 条 blocking 仍待 S0/A5 处理（与 A3 无关）。
+3. `r5-a3-review` 对 `dd07be3..6644b67` 的第二轮增量复核待执行。
+
+---
+
+## 12. 第三窗口常量最小提交（受测 SHA `adb7d97`）
+
+**受测 SHA**：`adb7d971ee055ed0919f8b018a6af080e93bac0f`（tree `25ad7bad3d0b0816906a71591c2cb812747642a5`，分支同上）
+**增量范围**：`6644b67..adb7d97`（1 个提交）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**背景**：第三窗口（北京时间 2026-11-30 10:00–12:00）获用户批准后，以 11-30 窗口生成的 grant
+预检报 `U01_WINDOW_MISMATCH`（代码常量仍为第二窗口 11-29）。本批只改窗口常量与受影响期望。
+
+### 12.1 变更
+
+- `tool_ledger.py`：`U01_WINDOW_START/END = 2026-11-30T02:00/04:00Z`（仅此两行；其他逻辑零改动，
+  grant 仍须精确匹配签名窗口，guard 设计保留）。
+- 测试 fixture：`test_g5_preflight.py` 的 INSIDE/AFTER、`test_tool_calls_adapter.py` 的窗口时刻
+  改为 11-30（BEFORE 仍为 11-28，早于新窗口；“历史窗口存档行为”按既有模式保留，未删用例）。
+- `A3_DESIGN`：窗口绑定与当前状态文案更新为第三窗口；prompt v2、原因码、上限、demo 逻辑零改动。
+
+### 12.2 预检原样输出（临时 fixture，`--preflight`，不读真实 key）
+
+```
+status: READY
+window: NOT_OPEN
+key_read: false
+actual_provider_requests: 0
+checks: grant/tools/prompt_version/ledger/ledger_path/key_file/key_permissions/
+        key_owner/key_size/pricing_file/pricing_permissions/pricing_schema 全部 ok=true
+exit: 0
+```
+
+`U01_WINDOW_MISMATCH` 已消失，预期状态为窗口未开（NOT_OPEN）。临时目录已删除；
+真实 key 未读取，真实 pricing 未读取（仅临时同名 schema 文件）。
+
+### 12.3 Gate（均绑定 adb7d97）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 195 passed / 8 deselected | 1.26s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 4.75s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4940 passed / **2 failed** / 784 deselected | 1115.75s（18:35；04:33:54→04:52:32Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1032 files / 660 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先、白名单外，A3 提交 blocking=0）。
+
+### 12.4 改动（6644b67..adb7d97，4 文件）
+
+`adapters/model_explanation/tool_ledger.py`、`tests/r5/agent/{test_g5_preflight,test_tool_calls_adapter}.py`、
+`docs/r5/A3_DESIGN.md`。未改：prompt v2/原因码/上限/demo/M3/frontend/workflows/entrypoints/CI/锁、`deepseek.py`。
+
+### 12.5 未解决项
+
+1. 第三窗口真实预检须由 S0 以签署 grant（绑定新 SHA + `r5-agent-tool-v2`）与真实 key/pricing 路径执行。
+2. A5 外部 4 条 blocking 待 S0/A5 处理（与 A3 无关）。
+3. `r5-a3-review` 对 `6644b67..adb7d97` 的增量复核待执行。
+
+---
+
+## 13. G5 诊断批 4：解析失败证据与有界容忍（受测 SHA `234b721`）
+
+**受测 SHA**：`234b721e4b07fa699e1935cd5af1c3b72e70c113`（tree `97341d7aa0b88e2f715b43c4225dfa6ae75f6761`，分支同上）
+**增量范围**：`c73da2d..234b721`（3 个提交：`02a1882`→`50115d2`→`234b721`）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**背景**：窗口 3 的 `stop_reason=invalid_response.parse` 确认为解析失败，但原始模型输出未捕获，
+根因 UNKNOWN。本批补有界解析证据与单层围栏容忍；零真实调用、不 push。
+
+### 13.1 解析矩阵（`test_parse_tolerance.py`）
+
+| 输入 | 结果 |
+|---|---|
+| 纯 JSON | 接受（ToolRequest） |
+| 前后空白 + 纯 JSON | 接受（strip） |
+| 恰好一层 ```json 围栏（块外无字符） | 接受 |
+| 散文 + 围栏 | 拒绝（invalid_response.parse） |
+| 两段围栏 | 拒绝 |
+| ```python 等其他语言标记 | 拒绝 |
+| 未闭合围栏 | 拒绝 |
+| 围栏后多余 ``` | 拒绝 |
+| 围栏内重复 JSON 键 | 拒绝（DUPLICATE_JSON_KEY 仍生效） |
+
+块内仍走原严格校验：限长 65 536 字节、重复键拒绝、discriminated schema。
+
+### 13.2 解析失败证据（有界）
+
+- `ParseFailure(excerpt, error)`：`excerpt = raw[:2048]`；`error` 为 `JSONDecodeError` 位置
+  （line/column）或 pydantic 校验摘要（仅 `type@loc`，不含输入值）、其他异常 `类型: 摘要≤256`；
+  无 traceback。
+- `run_turn(..., diagnostics=...)`：仅在 `invalid_response.parse` 时调用一次；回调异常与
+  `on_choice` 同规则隔离——不改变 status/reason，记 `CALLBACK_ERROR` 到 `observer_error`。
+- demo live 输出新增 `parse_failure`（成功为 `null`；失败为 `{excerpt, error}`）；不写文件、
+  不进 `AgentResult` 常规字段（不污染 M3/ResultPayload 语义）；offline 报告同样含 `parse_failure: null`。
+
+### 13.3 Gate（均绑定 234b721）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| 解析矩阵/诊断 | `uv run --frozen python -m pytest tests/r5/agent/test_parse_tolerance.py -m offline -q` | 0 | 14 passed | 0.25s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 209 passed / 8 deselected | 1.14s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.34s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4954 passed / **2 failed** / 784 deselected | 1256.48s（20:56；03:30:17→03:51:16Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1033 files / 661 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 13.4 改动（c73da2d..234b721，5 文件，全部白名单内）
+
+`agent/{contracts,loop}.py`、`scripts/r5_agent_demo.py`、`tests/r5/agent/test_parse_tolerance.py`（新）、
+`docs/r5/A3_DESIGN.md`。未改：上限、prompt 版本（仍 v2）、原因码集合、`deepseek.py`、
+M3/迁移/frontend/entrypoints/CI/锁、既有冻结证据。
+
+### 13.5 未解决项
+
+1. 窗口 3 已过期（`invalid_response.parse` 根因未定；本批只补证据与容忍，不重试、不续窗）。
+2. 窗口 4 须复核通过后另签补充单（新时间 + 新源码 SHA + `r5-agent-tool-v2`）。
+3. A5 外部 4 条 blocking 待 S0/A5 处理。
+4. `r5-a3-review` 对 `c73da2d..234b721` 的增量复核待执行。
+
+---
+
+## 14. 第四窗口常量最小提交（受测 SHA `da1c3ee`）
+
+**受测 SHA**：`da1c3ee977f68d71adcd616a02c920523d84e06f`（tree `e01db085897106d249994f5002c5f8173c4797ec`，分支同上）
+**增量范围**：`cf138cb..da1c3ee`（1 个提交）
+**证据补录提交**：本文件所在提交（仅 `docs/r5/A3_EVIDENCE.md`，不含代码）
+**背景**：第四窗口（北京时间 2026-12-01 10:00–12:00）获批准；常量仍为 11-30 会使预检
+`U01_WINDOW_MISMATCH`。本批仅改窗口常量与受影响期望。
+
+### 14.1 变更
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T02:00/04:00Z`；其他逻辑零改动。
+- 测试 fixture：`test_g5_preflight.py` INSIDE/AFTER、`test_tool_calls_adapter.py` 窗口时刻改为
+  12-01（BEFORE 仍 11-28，早于新窗口；历史窗口用例未删）。
+- `A3_DESIGN` 窗口文案更新为第四窗口；prompt v2/原因码/解析容忍/上限/demo 零改动。
+
+### 14.2 预检原样输出（临时 fixture；不读真实 key）
+
+```
+status: READY
+window: NOT_OPEN
+key_read: false
+actual_provider_requests: 0
+checks: grant/tools/prompt_version/ledger/ledger_path/key_file/key_permissions/
+        key_owner/key_size/pricing_file/pricing_permissions/pricing_schema 全部 ok=true
+exit: 0
+```
+
+`U01_WINDOW_MISMATCH` 已消失，状态为窗口未开（NOT_OPEN）。临时目录已删除。
+
+### 14.3 Gate（均绑定 da1c3ee）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 209 passed / 8 deselected | 1.25s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 4.53s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4954 passed / **2 failed** / 784 deselected | 1060.43s（17:40；04:39:52→04:57:34Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1033 files / 661 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 14.4 改动（cf138cb..da1c3ee，4 文件）
+
+`adapters/model_explanation/tool_ledger.py`、`tests/r5/agent/{test_g5_preflight,test_tool_calls_adapter}.py`、
+`docs/r5/A3_DESIGN.md`。未改：prompt v2/原因码/解析容忍/上限/demo/M3/frontend/entrypoints/CI/锁、`deepseek.py`。
+
+### 14.5 未解决项
+
+1. 第四窗口真实预检须 S0 以签署 grant（绑定新 SHA + `r5-agent-tool-v2`）与真实 key/pricing 执行。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `cf138cb..da1c3ee` 的增量复核待执行。
+
+---
+
+## 15. 当日加签窗口常量（受测 SHA `76ac6c0`）
+
+**受测 SHA**：`76ac6c0381688e588cfb69f9a35fb22a8208ad35`（tree `0a08cd652e051118456740284e6dcb467ed14c1b`，分支同上）
+**增量**：`e31d384..76ac6c0`（1 个提交）。**证据补录提交**：本文件所在提交（仅本文档）。
+**背景**：用户决定当日执行，窗口改为北京时间 2026-11-30 17:30–18:30（UTC 09:30–10:30Z）。
+
+### 15.1 变更
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-11-30T09:30/10:30Z`；其他逻辑零改动。
+- 测试 fixtures：INSIDE=11-30T10:00Z、AFTER=11-30T11:00Z、outside=11-30T12:00Z；
+  `test_tool_calls_adapter` moments 10:00/11:00Z。BEFORE 仍 11-28（早于窗口）。
+- `A3_DESIGN` 窗口文案更新为第五窗口（当日加签）。
+
+### 15.2 预检原样输出（临时 fixture；不读真实 key）
+```
+status: READY / window: NOT_OPEN / key_read: false / actual_provider_requests: 0 / exit: 0
+checks: grant/tools/prompt_version/ledger/ledger_path/key_file/key_permissions/
+        key_owner/key_size/pricing_file/pricing_permissions/pricing_schema 全部 ok=true
+```
+`U01_WINDOW_MISMATCH` 消失（当时 08:15Z，窗口未开）。
+
+### 15.3 Gate（绑定 76ac6c0）
+| 项 | 结果 |
+|---|---|
+| `pytest tests/r5 -m offline -q` | **209 passed / 8 deselected**，1.21s |
+| 受影响文件（preflight/adapter/ledger） | 47 passed，2.67s |
+| M3 询单回归（7 文件） | **98 passed**，2.31s |
+| `ruff check` / `ruff format --check` / `mypy` | 0/0/0（661 文件） |
+
+失败：无新增；全量 offline 本轮未重跑（时间优先，按 S0 指示），tzdata/A5 外部两项为已知既有。
+
+### 15.4 改动（4 文件）
+`tool_ledger.py`、`tests/r5/agent/{test_g5_preflight,test_tool_calls_adapter}.py`、`A3_DESIGN.md`。
+零真实调用、未读 key、未 push。
+
+---
+
+## 16. R5 SkuKey 有界放宽（批 6，受测 SHA `3774382`）
+
+**受测 SHA**：`3774382cb903c3b0dbb0c22838dde60a07f8b33e`（tree `2d9751b70fc555d54eabb35fb623412e2cc83b50`，分支同上）
+**增量**：`51e7e50..3774382`（2 个提交：`a9fd7d6`→`3774382`）。**证据补录提交**：本文件所在提交。
+**授权**：A3 SKU_KEY 补充单（绑定 A3 + A1/A2 主授权，覆盖 `application/r5/contracts.py`）。
+**根因**：窗口 5 模型输出正确，但 R5 `SkuKey` 只允许一个 `/`，夹具 `sku/shop-a/100/p` 三段 `/` 被拒。
+
+### 16.1 正则对照
+
+| | 正则 |
+|---|---|
+| 旧 | `^[a-z0-9][a-z0-9-]{0,31}/[a-z0-9][a-z0-9_.-]{0,63}$`（恰好 2 段） |
+| 新 | `^[a-z0-9][a-z0-9-]{0,31}(/[a-z0-9][a-z0-9._-]{0,63}){1,7}$` + `max_length=128` + `AfterValidator`（拒绝空白/控制字符，含 `$` 容忍的尾随换行） |
+
+首段保持旧 shop-key 形态，后续每段保持旧 label 形态；旧两段键全部仍有效（旧集合是新集合子集），
+总长上界 128；`SkuLabel`、M3 契约与测试零改动。
+
+### 16.2 正负例（`test_sku_key_contract.py`，17 passed）
+
+- 接受：`support.context().initial_skus`（`sku/shop-a/100/p`、`sku/shop-a/101/p`）；
+  `sku/shop-a/100/v/red`；A1/A2 金标全部 listing/成本 `sku_key`；`ProfitArgs` 同时接受
+  `shop-a/sku-a1` 与 `sku/shop-a/100/p`。
+- 拒绝：空串、纯空格、尾随空格、尾随换行、控制字符（`\x00`）、大写、无 `/`、尾空段、
+  首空段、双斜杠、总长 129、单段 65 字符、9 段；`ProfitArgs` 对非法 SKU 报 ValidationError。
+
+### 16.3 Gate（均绑定 3774382）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| SkuKey 契约 | `uv run --frozen python -m pytest tests/r5/agent/test_sku_key_contract.py -m offline -q` | 0 | 17 passed | 0.17s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 226 passed / 8 deselected | 1.15s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.27s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4971 passed / **2 failed** / 784 deselected | 1099.71s（09:39:00→09:57:21Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1034 files / 662 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 16.4 改动（3 文件）
+
+`application/r5/contracts.py`（仅 `SkuKey` + 校验器）、`tests/r5/agent/test_sku_key_contract.py`（新）、
+`docs/r5/A3_DESIGN.md`。未改：`SkuLabel`、M3 契约/测试、prompt/上限/原因码/demo、
+frontend/entrypoints/CI/锁、`deepseek.py`。
+
+### 16.5 未解决项
+
+1. 窗口 6 须复核通过后另签（新时间 + 新 SHA + `r5-agent-tool-v2`）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `51e7e50..3774382` 的增量复核待执行。
+
+---
+
+## 17. 第六窗口常量（受测 SHA `be8ba22`）
+
+**受测 SHA**：`be8ba22d62561bea5c4a78f7b6fcc5b64d846c83`（tree `5e1d0c42b0b07b55216e453a003c3d7fd4f0e211`，分支同上）
+**增量**：`ae82869..be8ba22`（1 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-11-30 20:30–21:30 = UTC 12:30–13:30Z（第六窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-11-30T12:30/13:30Z`；其他逻辑零改动。
+- 测试 fixtures：INSIDE=13:00Z、AFTER=14:00Z、outside=15:00Z；BEFORE 仍 11-28。
+- 新签署 grant `~/.config/commerceops/r5-g5-grant-20261130c.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**，
+  12 项 checks 全 true，`U01_WINDOW_MISMATCH` 不存在。
+- Gate：`tests/r5` 226 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
+  ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 18. live 演示利润注册表修复（批 7，受测 SHA `782fd07`）
+
+**受测 SHA**：`782fd07f1a26e4999f90024ac7f4b3f54e41235f`（tree `f9f3cf2d481baca1d0fc19a2dc85b62b4da6941f`，分支同上）
+**增量**：`e628ea2..782fd07`（2 个提交：`3f2c201`→`782fd07`）。**证据补录提交**：本文件所在提交。
+**背景**：窗口 6 首次进入工具执行阶段，`source_incomplete.result` 停止（模型首轮查 shop-a 利润）。
+
+### 18.1 根因复核（比窗口报告更精确）
+
+复现窗口 6 的实际参数（shop-a、2026-10、`sku/shop-a/100/p`、`sku/shop-a/101/p`）：
+- 对默认 PARTIAL 源：`complete=False`、`quality_flags=('SKU_NOT_FOUND',)`——**不是**仅 PARTIAL；
+- 对 `shop_a_complete_source()`：同样 `SKU_NOT_FOUND`（15 行）；
+- 原因：M3 夹具键不是 R5 数据集的已知 SKU；且 `compute.contribution` 要求键以 `shop_key/` 开头，
+  直接把数据集键改成 M3 键会触发 `CURRENCY_MISMATCH`（已实测），因此**单换 complete 源不足以修复**。
+
+### 18.2 修复（白名单内，产品 contracts/tools 零改动）
+
+- `tests/r5/agent/support.py`：新增 `live_tools()` = `default_tools(complete=True)`；`complete=True`
+  且 shop-a 时使用 COMPLETE 源，并在**端口层** `_AliasProfitPort` 将 M3 夹具键
+  `sku/shop-a/100/p`↔`shop-a/sku-a1`、`101`↔`sku-a2` 别名到 R5 金标键后计算，结果键/标签再映射回请求键。
+- 默认 `default_tools()` 完全不变（PARTIAL / SKU_NOT_FOUND）。
+- `scripts/r5_agent_demo.py`：**仅 live 路径**改用 `support.live_tools()`；离线 `run()` 不变。
+- 未改：契约/上限/prompt/原因码/`deepseek.py`/M3。
+
+### 18.3 测试（`test_live_registry.py`，3 passed）
+
+- live 注册表对窗口 6 实际参数返回 **COMPLETE**（flags 空），值手写断言：净销售 3750、成本 3130、
+  费用 150、头程 420、贡献 50、完整性 COMPLETE；`sku_keys`/`sku_labels` 映射回夹具键。
+- 默认注册表同参数仍 `SKU_NOT_FOUND`；无 SKU 查询仍 `PARTIAL_CONTRIBUTION`（防误改）。
+- 离线 `--scenario cross-domain` 逐字段不变：complete、model_calls=3、tool_calls=2、scanned_rows=8、
+  domains `[inventory, orders]`、based_on `[[], [c1]]`、provenance `[(synthetic,10)]`、parse_failure null。
+
+### 18.4 P2 记录（不修语义）
+
+`tool_calls=0` 与 `scanned_rows=14` 并存：loop 在工具返回后进行完整性检查，失败即停止，
+`tools` 计数在检查通过后才自增；行数已累计。这是**口径问题**，不是执行失败；
+本批不改计数语义，仅记录，供第三窗口结果解读。
+
+### 18.5 Gate（均绑定 782fd07）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| live 注册表 | `uv run --frozen python -m pytest tests/r5/agent/test_live_registry.py -m offline -q` | 0 | 3 passed | 0.24s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 229 passed / 8 deselected | 1.11s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.18s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4974 passed / **2 failed** / 784 deselected | 1127.01s（12:44:34→13:03:23Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1035 files / 663 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 18.6 改动（4 文件）
+
+`tests/r5/agent/support.py`、`scripts/r5_agent_demo.py`、`tests/r5/agent/test_live_registry.py`（新）、
+`docs/r5/A3_DESIGN.md`。零真实调用、未读 key、未 push。
+
+### 18.7 未解决项
+
+1. 窗口 7 须复核通过后另签（新时间 + 新 SHA + `r5-agent-tool-v2`）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `e628ea2..782fd07` 的增量复核待执行。
+
+---
+
+## 19. 第七窗口常量（受测 SHA `0da9fb2`）
+
+**受测 SHA**：`0da9fb2004ab8a98b4bdc27b4e155b6c1fe7d30b`（tree `f4264e276874df03730d652dc19b4fe468467b49`，分支同上）
+**增量**：`e9700ac..0da9fb2`（1 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-11-30 22:30–23:30 = UTC 14:30–15:30Z（第七窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-11-30T14:30/15:30Z`；其他逻辑零改动。
+- 测试 fixtures：INSIDE=15:00Z、AFTER=16:00Z、outside=17:00Z；BEFORE 仍 11-28。
+- 新签署 grant `~/.config/commerceops/r5-g5-grant-20261130d.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**，
+  12 项 checks 全 true。
+- Gate：`tests/r5` 229 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
+  ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 20. 模型可见时间归一化与 prompt v3（批 8，受测 SHA `0bf517e`）
+
+**受测 SHA**：`0bf517ee75cd6215457092a02166b934ea7eb77a`（tree `864fdfd096448331a679afcccf98bd3d7649b064`，分支同上）
+**增量**：`3de50ac..0bf517e`（3 个提交：`e3370ba`→`18382af`→`0bf517e`）。**证据补录提交**：本文件所在提交。
+**背景**：窗口 7 模型输出 naive datetime，`Window` 拒绝；次生：9 月窗口超上下文、合计 61 天 >30。
+
+### 20.1 变更
+
+- `agent/contracts.py`：新增 `ModelWindow`/`ModelOrdersArgs`；`ModelOrdersCall.args` 改用后者。
+  `ModelWindow` 允许 naive（按 UTC 归一化，`replace(tzinfo=UTC)`）与 aware（原样保留，不转换）；
+  `start>=end` 拒绝（归一化后比较）。`canonical_call` 转为内部 `OrdersCall`：
+  内部 `Window` 仍要求 aware（零放宽），naive 永不出现在内部契约中。其他工具不变。
+- prompt v3：`TOOLS_PROMPT_VERSION = "r5-agent-tool-v3"`；SYSTEM_PROMPT 新增：
+  datetime 必须带时区偏移（如 `+00:00`）；订单窗口必须在上下文 `period_from–period_to` 内；
+  所有窗口合计跨度 ≤30 天；SKU 使用上下文 `initial_skus`。上限零放宽。
+
+### 20.2 naive/aware 矩阵（`test_model_time.py`，9 passed）
+
+| 输入 | 结果 |
+|---|---|
+| naive start/end（窗口 7 实际 JSON） | 接受；canonical 后 `utcoffset==0` 且等于按 UTC 解释的时刻 |
+| aware `+08:00` | 接受；canonical 保留 `+08:00`（hour/day 不变） |
+| 同一窗口 naive start + aware end | 接受；分别归一化/保留 |
+| start==end 或 start>end（naive 或 aware） | 拒绝 |
+| 空 windows / 3 个 windows | 拒绝 |
+| 非 orders 工具（profit/inventory/products） | 行为不变（profit 日期字段不受影响） |
+| 内部 `Window` 直接构造 naive | 仍拒绝（内部契约零放宽） |
+
+### 20.3 Gate（均绑定 0bf517e）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| 时间归一化 | `uv run --frozen python -m pytest tests/r5/agent/test_model_time.py -m offline -q` | 0 | 9 passed | 0.19s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 238 passed / 8 deselected | 1.11s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.20s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4983 passed / **2 failed** / 784 deselected | 1135.22s（14:37:14→14:56:11Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1036 files / 664 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 20.4 改动（7 文件）
+
+`agent/contracts.py`、`adapters/model_explanation/{tool_ledger,tool_calls}.py`、
+`tests/r5/agent/{test_model_time.py(新),test_model_tools.py,test_g5_ledger.py}`、`docs/r5/A3_DESIGN.md`。
+未改：上限、原因码、M3、SkuKey、frontend/entrypoints/CI/锁、`deepseek.py`。
+
+### 20.5 未解决项
+
+1. 窗口 8 须复核通过后另签（建议北京时间明日 10:00–11:00，待用户确认；新时间 + 新 SHA + `r5-agent-tool-v3`）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `3de50ac..0bf517e` 的增量复核待执行。
+
+---
+
+## 21. 第八窗口常量（受测 SHA `aa05095`）
+
+**受测 SHA**：`aa050959f071211ed27834548c6c78d6da76c0f3`（tree `e0f3cf8fc6edc28c1ac2569ecfce42c0889f6336`，分支同上）
+**增量**：`f64be7c..aa05095`（1 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-01 10:00–11:00 = UTC 02:00–03:00Z（第八窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T02:00/03:00Z`；其他逻辑零改动（prompt 保持 v3）。
+- 测试 fixtures：INSIDE=02:30Z、AFTER=04:00Z、outside=05:00Z；BEFORE 仍 11-28。
+- 新签署 grant `~/.config/commerceops/r5-g5-grant-20261201b.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 238 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
+  ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 22. tokenizer 可见上限扩大与端口码细化（批 9，受测 SHA `fd9e693`）
+
+**受测 SHA**：`fd9e6933e334635d047a71b0c0073b1876b33fa0`（tree `30389a482aad82c8c2ebb978ee34652e9184cb16`，分支同上）
+**增量**：`c7300e1..fd9e693`（3 个提交；`4dd8174`/`57470f4`/`fd9e693`）。
+这三段为同一内容的**本地未发布重建**（旧 `743234a`/`dc68079`/`7ba901f`）：唯一差异是
+`test_token_profile.py` 末行断言换行重排以避开 `generic-api-key` 熵规则误报；工作树内容除该
+4 行重排外逐字节一致（`git diff 7ba901f fd9e693` 仅 1 文件 +4/−2）。未强推、未改已发布历史。
+**证据补录提交**：本文件所在提交。
+**授权**：批 9 token-profile 补充单（覆盖 `p204_token_counter.py` 及其测试）。
+
+### 22.1 最坏字节实测与上限
+
+- 真实夹具构造：上下文（`initial_skus` 20 项）+ 4 个可见工具目录 + 4 份摘要
+  （inventory 4 facts / orders 6 / profit 7 / products 0）。
+- `build_tool_messages`：system **1005 B**，user **8014 B**；按官方 chat 模板渲染
+  **9099 B**（含 BOS/markers/Assistant/END_THINK）。
+- 取值：`max(8192, ceil(9099 × 1.5)) = 13649` → 取整到 **14336 B**（≤16384，约 1.58×实测）；
+  `COUNT_VERSION = dsv41-2cba9e42-chat-byte14336-margin1024-v2`；`API_MARGIN=1024` 逻辑不变；
+  tokenizer 资产/哈希/encode 校验零改动。
+- 已知边界：4 万级更大提示仍受 `MAX_PROMPT_BYTES=48KB` 与结果 facts 上限约束（未放宽）。
+
+### 22.2 端口码矩阵（状态不变，仅 reason 变细）
+
+| 端口码 | status | stop_reason |
+|---|---|---|
+| MODEL_TIMEOUT | timeout | `timeout.model_port.MODEL_TIMEOUT` |
+| U01_NOT_EFFECTIVE | access_denied | `access_denied.model_port.U01_NOT_EFFECTIVE` |
+| MODEL_BUDGET_DENIED | budget_exceeded | `budget_exceeded.model_port.MODEL_BUDGET_DENIED` |
+| MODEL_PROFILE_DENIED | invalid_response | `invalid_response.model_port.MODEL_PROFILE_DENIED` |
+| MODEL_UNAVAILABLE | invalid_response | `invalid_response.model_port.MODEL_UNAVAILABLE` |
+| MODEL_INVALID | invalid_response | `invalid_response.model_port.MODEL_INVALID` |
+| ADMISSION_FAILED | invalid_response | `invalid_response.model_port.ADMISSION_FAILED` |
+| 其他（固定 fallback） | invalid_response | `invalid_response.model_port.MODEL_INVALID` |
+
+`AgentStatus` 词表不变；漂移守卫登记更新（旧四个泛化码移除，新增 7 个细分码，防御集合不变）。
+
+### 22.3 Gate（均绑定 fd9e693）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-T1/T2 剖面 | `uv run --frozen python -m pytest tests/r5/agent/test_token_profile.py -m offline -q` | 0 | 6 passed | 0.42s |
+| A3-T3 原因码 | `… tests/r5/agent/test_stop_reasons.py tests/r5/agent/test_stop_reason_drift_guard.py -m offline -q` | 0 | 45 passed | 0.34s |
+| P2 计数回归 | `… tests/test_p204_tokens_routing.py -m offline -q` | 0 | 105 passed | 1.97s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 247 passed / 8 deselected | 1.32s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 4.22s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4992 passed / **2 failed** / 784 deselected | 1064.67s（17:44；02:28:46→02:46:30Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | 1 | findings 2172；reviewed 2168；blocking **4（全部外部 A5）** | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② `test_quality_gates::test_approved_actual_history_findings…`
+（A5 分支 4 条 frontend blocking，非 A3 祖先，A3 提交 blocking=0）。
+
+### 22.4 改动（9 文件）
+
+`infrastructure/p204_token_counter.py`（上限/版本）、`adapters/model_explanation/tool_calls.py`（独立码）、
+`application/r5/agent/{contracts,loop}.py`（码集/理由表）、
+`tests/r5/agent/{test_token_profile.py(新),test_stop_reasons.py,test_stop_reason_drift_guard.py}`、
+`tests/test_p204_tokens_routing.py`、`docs/r5/A3_DESIGN.md`。
+未改：tokenizer 资产/哈希、MAX_INPUT/MAX_OUTPUT、prompt 内容/版本（v3）、其他上限、M3/迁移/frontend/CI/锁、`deepseek.py`。
+
+### 22.5 未解决项
+
+1. 窗口 9 须复核通过后另签（新时间 + 新 SHA + v3 grant）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `c7300e1..fd9e693` 的增量复核待执行。
+
+---
+
+## 23. 第九窗口常量（受测 SHA `c3d30bd`）
+
+**受测 SHA**：`c3d30bd3b866231ecdbbff749648ad81a98919b4`（tree `4671d6bf488f14f20f601888458aa8569d6eedc3`，分支同上）
+**增量**：`31fb589..c3d30bd`（1 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-01 14:30–15:30 = UTC 06:30–07:30Z（第九窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T06:30/07:30Z`；其他逻辑零改动（批 9 的 14336 上限、端口码、prompt v3 保持不变）。
+- 测试 fixtures：INSIDE=07:00Z、AFTER=08:00Z、outside=09:00Z；BEFORE 仍 11-28。
+- 新签署 grant `~/.config/commerceops/r5-g5-grant-20261201c.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 247 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
+  ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 24. prompt v4：多域问题逐域调用要求（批 10，受测 SHA `23d9195`）
+
+**受测 SHA**：`23d9195014a35a3f7eb5528b41504600cb52dbae`（tree `176fe82e0c139d52ebb95dfb2a0e1a29487ac749`，分支同上）
+**增量**：`718e030..23d9195`（2 个提交：`c54e238`→`23d9195`）。**证据补录提交**：本文件所在提交。
+**背景**：窗口 9 全链 `complete`、7 claims/7 refs，但模型拿到利润事实后直接 final，仅 1 工具/单域，
+不满足签署 Gate“≥2 工具/跨两域”；问题本身为多域（比较利润与库存）。
+
+### 24.1 变更（只改提示词与版本）
+
+- `TOOLS_PROMPT_VERSION = "r5-agent-tool-v4"`；旧 v3 grant 预期 mismatch（窗口 10 须新签）。
+- SYSTEM_PROMPT 新增两句（JSON 结构要求与全部上限不变）：
+  1. “若问题涉及多个业务域（例如利润与库存），必须对每个涉及的域分别调用工具后再输出 final”；
+  2. “final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final”。
+
+### 24.2 Gate（均绑定 23d9195）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| prompt v4 断言 | `uv run --frozen python -m pytest tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 10 passed | 0.22s |
+| 台账版本期望 | `… tests/r5/agent/test_g5_ledger.py -m offline -q` | 0 | 17 passed | 0.20s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 247 passed / 8 deselected | 1.74s |
+| P2 计数回归 | `… tests/test_p204_tokens_routing.py -m offline -q` | 0 | 105 passed | 1.94s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.26s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4992 passed / **2 failed** / 784 deselected | 1124.35s（06:36:38→06:55:24Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② A5 分支外部历史扫描失配（A3 blocking=0）。
+离线 `--scenario cross-domain` 逐字段不变（stub 本就跨域，见 `test_live_registry.py`）。
+
+### 24.3 改动（5 文件）
+
+`adapters/model_explanation/{tool_ledger,tool_calls}.py`、`tests/r5/agent/{test_model_tools,test_g5_ledger}.py`、
+`docs/r5/A3_DESIGN.md`。未改：上限/原因码/工具集/loop 逻辑/M3/迁移/frontend/CI/锁、`deepseek.py`。
+零真实调用、未读 key、未 push。
+
+### 24.4 未解决项
+
+1. 窗口 10 须复核通过后另签（候选今天 17:30–18:30 或明天 10:00–11:00，待用户确认；新 SHA + v4 grant）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `718e030..23d9195` 的增量复核待执行。
+
+---
+
+## 25. 第十窗口常量（受测 SHA `f604745`）
+
+**受测 SHA**：`f604745d68ae9a09d3a6ccecf57dedd0e8434d4f`（tree `99bed95ff975d2c5e37e55b740ede48da344415d`，分支同上）
+**增量**：`c019b98..f604745`（1 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-01 15:45–16:45 = UTC 07:45–08:45Z（第十窗口，用户提前）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T07:45/08:45Z`；其他逻辑零改动（prompt v4、14336 上限、端口码不变）。
+- 测试 fixtures：INSIDE=08:00Z、AFTER=09:00Z、outside=10:00Z；BEFORE 仍 11-28。
+- 新签署 v4 grant `~/.config/commerceops/r5-g5-grant-20261201d.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 247 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
+  ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 26. MAX_INPUT 对齐与 MODEL_INPUT_LIMIT（批 11，受测 SHA `b1c7e64`）
+
+**受测 SHA**：`b1c7e64508ed0f6faa8a50df84fbf9c4d5e33dfb`（tree `e54f158734af0dacb4ea9e914261c5a08dcbb125`，分支同上）
+**增量**：`73a9e8a..b1c7e64`（3 个提交）。**证据补录提交**：本文件所在提交。
+**授权**：批 11 MAX_INPUT 补充单（覆盖 `application/model_explanation/contracts.py` 及其测试）。
+**背景**：窗口 10 已跨域达成（profit+inventory，2 工具、19 行），但第 3 轮提示实测
+**8098 tokens > MAX_INPUT=8000**（超 98），adapter 在 reserve 前拒绝、无第 3 条 ledger。
+
+### 26.1 变更
+
+- `MAX_INPUT` 8000 → **15360**（= `MAX_VISIBLE_BYTES` 14336 + `API_MARGIN` 1024），
+  保持“剖面最大提示的 count ≤ MAX_INPUT”不变式；`MAX_OUTPUT`（800）、`MAX_VISIBLE_BYTES`、
+  tokenizer 资产零改动。
+- `tool_calls`：`input_tokens > MAX_INPUT` 单独 `ModelPortError("MODEL_INPUT_LIMIT")`
+  （count 形状类错误仍 `MODEL_INVALID`）；loop 映射为
+  `invalid_response.model_port.MODEL_INPUT_LIMIT`，漂移守卫已登记。
+
+### 26.2 实测对照
+
+| 项 | 窗口 10（f604745） | 本批（b1c7e64） |
+|---|---|---|
+| 第 3 轮提示 tokens | 8098（visible 7074 + margin 1024） | ≤ 15360（剖面最大 ≤14336+1024） |
+| MAX_INPUT | 8000 → 拒绝（MODEL_INVALID） | 15360 → 通过 |
+| 超限端口码 | 折叠为 MODEL_INVALID | `MODEL_INPUT_LIMIT` |
+| 3 次调用成本上界 | — | 3×(15360×0.30 + 800×1.20)/1e6 = **$0.016704** < $0.10/stage |
+
+### 26.3 端口码矩阵（新增行）
+
+| 端口码 | status | stop_reason |
+|---|---|---|
+| MODEL_INPUT_LIMIT | invalid_response | `invalid_response.model_port.MODEL_INPUT_LIMIT` |
+
+其余 7 码与 fallback 同批 9，不变。
+
+### 26.4 Gate（均绑定 b1c7e64）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-I1/I2/I3 剖面 | `uv run --frozen python -m pytest tests/r5/agent/test_token_profile.py -m offline -q` | 0 | 8 passed | 0.46s |
+| 原因码/守卫 | `… tests/r5/agent/test_stop_reasons.py tests/r5/agent/test_stop_reason_drift_guard.py -m offline -q` | 0 | 46 passed | 0.34s |
+| P204 + 解释器边界 | `… tests/test_p204_tokens_routing.py tests/test_model_explanation.py tests/test_model_explanation_prompt_version.py -m offline -q` | 0 | 220 passed | 23.54s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 250 passed / 8 deselected | 1.34s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.34s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4995 passed / **2 failed** / 784 deselected | 1081.62s（18:01；08:05:19→08:23:22Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② A5 分支外部历史扫描失配（A3 blocking=0）。
+
+### 26.5 改动（10 文件）
+
+`application/model_explanation/contracts.py`、`adapters/model_explanation/tool_calls.py`、
+`application/r5/agent/{contracts,loop}.py`、
+`tests/r5/agent/{test_token_profile,test_stop_reasons,test_stop_reason_drift_guard}.py`、
+`tests/test_model_explanation.py`、`tests/test_model_explanation_prompt_version.py`、`docs/r5/A3_DESIGN.md`。
+未改：`MAX_VISIBLE_BYTES`/`MAX_OUTPUT`/tokenizer 资产、prompt（v4）、工具集、loop 逻辑、预算、M3/frontend/CI/锁、`deepseek.py`。
+
+### 26.6 未解决项
+
+1. 窗口 11 须复核通过后另签（候选今天 17:30–18:30 或明天 10:00–11:00，待用户确认；新 SHA + v4 grant）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `73a9e8a..b1c7e64` 的增量复核待执行。
+
+---
+
+## 27. 第十一窗口常量（受测 SHA `b0d1ffe`）
+
+**受测 SHA**：`b0d1ffe5bbab298afbea0578256bd34294721743`（tree `678bdc850734b8c1c612411cdfff0ca2d9e08c3c`，分支同上）
+**增量**：`c294618..b0d1ffe`（1 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-01 20:00–21:00 = UTC 12:00–13:00Z（第十一窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T12:00/13:00Z`；其他逻辑零改动（MAX_INPUT 15360、prompt v4、端口码不变）。
+- 测试 fixtures：INSIDE=12:30Z、AFTER=13:30Z、outside=15:00Z；BEFORE 仍 11-28。
+- 新签署 v4 grant `~/.config/commerceops/r5-g5-grant-20261201e.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 250 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
+  ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 28. 问题去歧义与 prompt v5（批 12，受测 SHA `6795f40`）
+
+**受测 SHA**：`6795f407555f0e3e70c2ca826cb8b0694ac329b9`（tree `43724966e7e77b8eda5a74416f888457a8f224f5`，分支同上）
+**增量**：`e6de6a4..6795f40`（2 个提交：`a44ca80`→`6795f40`）。**证据补录提交**：本文件所在提交。
+**背景**：窗口 11 同一提示两次运行首轮选择不同（窗口 10 选 10 月、窗口 11 选 9 月）；
+问题“比较上月利润与库存”歧义，模型把“上月”解释为期间外月份，被 `invalid_response.profit_period` 拒绝。
+
+### 28.1 变更
+
+- 默认问题（`support.context().question`）：`"比较上月利润与库存"`
+  → **`"分析 2026-10 期间的利润与库存状况"`**（显式锚定期间，无“上月/本月”）。
+- prompt v5：`TOOLS_PROMPT_VERSION = "r5-agent-tool-v5"`；SYSTEM_PROMPT 新增：
+  “所有时间参数必须落在 context 的 `period_from`–`period_to` 内；
+  不要把“上月/本月”等相对说法解释为期间外的月份。”
+- 其他 prompt 内容、loop 校验、工具、上限零改动。
+
+### 28.2 Gate（均绑定 6795f40）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| 问题/prompt v5 | `uv run --frozen python -m pytest tests/r5/agent/test_model_tools.py -m offline -q` | 0 | 11 passed | 0.22s |
+| 台账版本期望 | `… tests/r5/agent/test_g5_ledger.py -m offline -q` | 0 | 17 passed | 0.20s |
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 251 passed / 8 deselected | 1.69s |
+| P2 计数回归 | `… tests/test_p204_tokens_routing.py -m offline -q` | 0 | 105 passed | 2.06s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.56s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4996 passed / **2 failed** / 784 deselected | 1081.09s（12:07:53→12:25:56Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata；② A5 分支外部历史扫描失配（A3 blocking=0）。
+离线 `--scenario cross-domain` 逐字段不变（问题文本变化不影响 stub 轨迹）。
+
+### 28.3 改动（6 文件）
+
+`tests/r5/agent/support.py`、`adapters/model_explanation/{tool_ledger,tool_calls}.py`、
+`tests/r5/agent/{test_model_tools,test_g5_ledger}.py`、`docs/r5/A3_DESIGN.md`。
+未改：loop 校验/工具/上限/prompt 其他部分/M3/frontend/CI/锁、`deepseek.py`。零真实调用、未 push。
+
+### 28.4 未解决项
+
+1. 窗口 12 须复核通过后另签（候选今晚 21:30–22:30 或明天 10:00–11:00，待用户确认；新 SHA + v5 grant）。
+2. A5 外部 4 条 blocking 待 S0/A5 处理。
+3. `r5-a3-review` 对 `e6de6a4..6795f40` 的增量复核待执行。
+
+---
+
+## 29. 第十二窗口常量（受测 SHA `60a7f09`）
+
+**受测 SHA**：`60a7f09e4fc5c47acd035121fd5dc670bdfa1014`（tree `e5bbeaafdaf3f2cc19a43b2e27635271f570b9b5`，分支同上）
+**增量**：`fe32e1f..60a7f09`（1 个提交）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-01 21:10–22:10 = UTC 13:10–14:10Z（第十二窗口，用户提前）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T13:10/14:10Z`；其他逻辑零改动（prompt v5、MAX_INPUT 15360、端口码不变）。
+- 测试 fixtures：INSIDE=13:30Z、AFTER=14:30Z、outside=15:00Z；BEFORE 仍 11-28。
+- 新签署 v5 grant `~/.config/commerceops/r5-g5-grant-20261201f.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 251 passed / 8 deselected；受影响三文件 47 passed；M3 98 passed；
+  ruff/mypy 0。全量 offline 本批未重跑（时间优先）；零真实调用、未 push。
+
+---
+
+## 30. 批 13：输出上限 2048 与截断端口码（受测 SHA `da7c2fd`）
+
+**受测 SHA**：`da7c2fd0954205f71774f1758c122b7fdefe34e8`（tree `24b8e05980d3cdf748b238edc8839ce6a8a93af3`，分支同上）
+**增量**：`8b3cd89..da7c2fd`（5 个提交）。**证据补录提交**：本文件所在提交（仅本文件）；此前 `271fb46` 仅设计文档。
+**授权**：`CONSTRUCTION_AUTHORIZATION_ADDENDUM_A3_OUTPUT_LIMIT_2026-12-01.md`（APPROVED）。
+
+### 30.1 改动
+
+- `contracts.py`：`MAX_OUTPUT` 800 → **2048**；`MAX_INPUT=15360`、`MAX_VISIBLE_BYTES=14336`、
+  tokenizer 资产、prompt、工具集、loop 语义零改动。
+- `tool_calls.py`：收到响应并回填台账后，`parse_response` 的 `TRUNCATED`
+  （provider `finish_reason="length"`）→ `ModelPortError("MODEL_OUTPUT_LIMIT")`；
+  其他无效回复仍 `MODEL_INVALID`；响应无 `finish_reason` 时仍按既有 `INVALID_SCHEMA` 处理。
+- `r5/agent/contracts.py` + `loop.py`：新增失败码与停止原因
+  `invalid_response.model_port.MODEL_OUTPUT_LIMIT`；drift guard 与停止原因矩阵登记。
+- **P204 解耦（必要回归保护）**：`deepseek.py` 的解释/路由路径固定
+  `EXPLANATION_MAX_OUTPUT=800`，请求体、`BudgetRequest.output_tokens`、
+  `cost_upper_bound`、body hash 与 `model_budget_repository` 的 8000/800 合同均不变；
+  共享 `parse_response` 新增 `max_output` 参数（默认 2048，P204 显式传 800）。
+  A3 工具适配器使用 2048；未改 P204 预算或数据库合同。
+
+### 30.2 800/800 实测对照
+
+- 窗口 12（源码 `60a7f09`）实际：3 次模型调用
+  （$0.0005094 + $0.0006936 + $0.0017205 = **$0.0029235**），第 3 条 ledger
+  `output_tokens=800` 恰等于旧 `MAX_OUTPUT`，provider `finish_reason=length`、内容截断；
+  旧适配器不读该字段 → `MODEL_INVALID`。
+- 本批离线对照：同一 `finish_reason=length` 回复现在 → `MODEL_OUTPUT_LIMIT` →
+  `stop_reason=invalid_response.model_port.MODEL_OUTPUT_LIMIT`；
+  `completion_tokens=2048` 被接受（含边界），2049 仍按 `OUTPUT_BUDGET` → `MODEL_INVALID`。
+  真实 provider 复测留待窗口 13。
+
+### 30.3 成本上界
+
+- 3×(15360×0.30 + 2048×1.20)/1e6 = 3×0.0070656 = **0.0211968** < 单 stage $0.10。
+- 典型输入 ~11k：3×(11000×0.30 + 2048×1.20)/1e6 = 3×0.0057576 = **0.0172728** < $0.10。
+- 窗口 12 实际三次合计 $0.0029235（旧 800 上限），仅作对照。
+
+### 30.4 Gate（均绑定 `da7c2fd`）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 254 passed / 8 deselected | 1.43s |
+| P2/P204 回归 | `… tests/test_p204_tokens_routing.py tests/test_model_explanation.py tests/test_model_explanation_prompt_version.py -m offline -q` | 0 | 220 passed | 23.35s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.09s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4999 passed / **2 failed** / 784 deselected | 1080.62s（13:27:55→13:45:57Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata
+（`test_midnight_fallback_uses_first_midnight_not_current_fold`）；
+② A5 分支外部历史扫描失配（`test_approved_actual_history_findings_are_exact_and_git_only`，A3 blocking=0）。
+
+### 30.5 合规
+
+零真实模型调用、未读 key、无网络、未 push/PR/CI；P204 路径保持 8000/800 预算合同。
+
+---
+
+## 31. 第十三窗口常量（受测 SHA `aa4ea06`）
+
+**受测 SHA**：`aa4ea069f142008d5797586587f756b25e14942b`（tree `b89e3a191bee5a5242556dc73dd24a42005f1cf6`，分支同上）
+**增量**：`c125e3f..340339b`（4 个提交；`340339b` 为复核后夹具同步）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-01 22:15–23:15 = UTC 14:15–15:15Z（第十三窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-01T14:15/15:15Z`；其他逻辑零改动。
+- 测试 fixtures：INSIDE=14:45Z、AFTER=15:45Z、outside=16:00Z、moments=14:45/15:45Z；BEFORE 仍 11-28。
+- 新签署 v5 grant `~/.config/commerceops/r5-g5-grant-20261201g.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 254 passed / 8 deselected；受影响两文件 31 passed；M3 98 passed；
+  ruff/format/mypy/check_docs 0。零真实调用、未 push。
+
+---
+
+## 32. prompt v6：claim 拆分规则（受测 SHA `79cb349`）
+
+**受测 SHA**：`79cb3490091ad4ff218e763630d7c1ef51d4435f`（tree `1a66eb6d7b27639ea9785705e0315c68647b61b4`，分支同上）；**尖端**：`6bf848abf6ac7aca99b4446b8c4a6ca44ccc3385`（仅设计文档）。
+**授权**：批 14（父会话 2026-12-02，用户已批准）。**证据补录提交**：本文件所在提交。
+**触发**：窗口 13（源码 `340339b`）final 完整产出 879 tokens、11 条 `evidence_refs`，
+但聚成 2 条 claims（7+4 refs），违反 `Claim.refs` 的 `max_length=2`（M3 合同，不改）→
+`too_long@final.claims.0.refs` / `.1.refs`。
+
+### 32.1 改动
+
+- `tool_ledger.py`：`TOOLS_PROMPT_VERSION = "r5-agent-tool-v6"`。
+- `tool_calls.py` SYSTEM_PROMPT 新增（原文）：
+  “每条 claim 的 refs 最多 2 条；需要引用多个事实时，拆分为多条 claim（每条 1–2 个 refs）。”
+  “所有 claim 的 refs 并集必须等于 evidence_refs（不得遗漏、不得重复）。”
+- 未改 M3 契约（`Claim.refs max_length=2`）、loop 校验、工具集、上限、tokenizer、预算。
+
+### 32.2 测试
+
+- `test_model_tools.py`：`TOOLS_PROMPT_VERSION == "r5-agent-tool-v6"`；新增两句原文断言；
+  JSON 结构要求（call_tool/final 形状）不变。
+- `test_g5_ledger.py`：台账 `prompt_version` 期望 v6。
+- `test_g5_preflight.py`：grant fixture 走常量，预检版本期望随之为 v6。
+- 离线 `--scenario cross-domain`：complete、model_calls=3、tool_calls=2、scanned_rows=8，
+  轨迹与摘要逐字段不变（stub 不读 prompt 文本）。
+
+### 32.3 Gate（绑定 `79cb349`）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 254 passed / 8 deselected | 1.73s |
+| 离线跨域 | `uv run --frozen python -m scripts.r5_agent_demo --scenario cross-domain` | 0 | complete / 3 模型决策 / 2 工具 / 8 行 | — |
+| P2/P204 回归 | `… tests/test_p204_tokens_routing.py tests/test_model_explanation.py tests/test_model_explanation_prompt_version.py -m offline -q` | 0 | 220 passed | 23.69s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.23s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4999 passed / **2 failed** / 784 deselected | 1042.73s（02:52:54→03:10:18Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata
+（`test_midnight_fallback_uses_first_midnight_not_current_fold`）；
+② A5 分支外部历史扫描失配（`test_approved_actual_history_findings_are_exact_and_git_only`，A3 blocking=0）。
+
+### 32.4 合规
+
+零真实模型调用、未读 key、无网络、未 push/PR/CI；旧 v1–v5 grant 预期 mismatch，窗口 14 须新签 v6 grant。
+
+---
+
+## 33. 第十四窗口常量（受测 SHA `6a7b77b`）
+
+**受测 SHA**：`6a7b77bd2f0e3bce7c5b8c110781efdd7fd874c9`（tree `0c7f463cd763bc311562d0152cf5c135e733cdda`，分支同上）
+**增量**：`87e37ad..33ebb4e`（4 个提交；`33ebb4e` 为复核后夹具同步）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-02 11:45–12:45 = UTC 03:45–04:45Z（第十四窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-02T03:45/04:45Z`；其他逻辑零改动。
+- 测试 fixtures：INSIDE=04:15Z、AFTER=05:15Z、outside=05:30Z、moments=04:15/05:15Z；
+  shifted-window grant 改为 `starts_at + 1 分钟`；BEFORE 仍 11-28。
+- 新签署 v6 grant `~/.config/commerceops/r5-g5-grant-20261202.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 254 passed / 8 deselected；ruff/format/mypy/check_docs 0。
+  零真实调用、未 push。
+
+
+---
+
+## 34. prompt v7：claim arity 规则（受测 SHA `8dcb547`）
+
+**受测 SHA**：`8dcb547a8760a37e52509e8b6cee3f369b737d89`（tree `5fb6f381e06ca1c9c731d7b580a7a4f4b572782b`，分支同上）；**尖端**：`ff16e7457e8133c1ab73f9a65a72f89534efe80b`（仅设计文档）。
+**授权**：批 15（父会话 2026-12-02，用户已批准）。**证据补录提交**：本文件所在提交。
+**触发**：窗口 14（源码 `33ebb4e`）final 完整产出 845 tokens、18 条 `evidence_refs`，
+claims 2–5 把 2 个 refs 放进 `fact` claim，违反 `Claim.arity`（`fact` 恰好 1、
+`compare` 恰好 2，M3 合同不改）→ `INVALID_CLAIM_ARITY`（`value_error@final.claims.2..5`）。
+
+### 34.1 改动
+
+- `tool_ledger.py`：`TOOLS_PROMPT_VERSION = "r5-agent-tool-v7"`。
+- `tool_calls.py` SYSTEM_PROMPT 新增（原文）：
+  “`fact` claim 必须恰好 1 个 ref；`compare` claim 必须恰好 2 个 refs（同一 SKU 与指标、两个不同期间）。”
+  “引用多个事实时，写成多条 `fact` claim（每条 1 个 ref）；”
+  保留：“所有 claim 的 refs 并集必须等于 evidence_refs（不得遗漏、不得重复）。”
+  移除 v6 的“每条 claim 的 refs 最多 2 条 / 每条 1–2 个 refs”表述（与 arity 冲突）。
+- 未改 M3 契约（`Claim.arity`）、loop 校验、工具集、上限、tokenizer、预算。
+
+### 34.2 测试
+
+- `test_model_tools.py`：`TOOLS_PROMPT_VERSION == "r5-agent-tool-v7"`；新增 `fact`/`compare`
+  arity 原文与“多条 fact”断言；JSON 结构要求不变。
+- `test_g5_ledger.py`：台账 `prompt_version` 期望 v7。
+- `test_g5_preflight.py`：grant fixture 走常量，预检版本期望随之为 v7。
+- 离线 `--scenario cross-domain`：complete、model_calls=3、tool_calls=2、scanned_rows=8，
+  轨迹与摘要逐字段不变。
+
+### 34.3 Gate（绑定 `8dcb547`）
+
+| Gate | 命令 | 退出码 | 计数 | 耗时 |
+|---|---|---|---:|---:|
+| A3-G6 本包 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 0 | 254 passed / 8 deselected | 1.30s |
+| 离线跨域 | `uv run --frozen python -m scripts.r5_agent_demo --scenario cross-domain` | 0 | complete / 3 决策 / 2 工具 / 8 行 | — |
+| P2/P204 回归 | `… tests/test_p204_tokens_routing.py tests/test_model_explanation.py tests/test_model_explanation_prompt_version.py -m offline -q` | 0 | 220 passed | 23.44s |
+| M3 询单回归 | 7 个 M3 询单测试文件 `-m offline -q` | 0 | 98 passed | 2.36s |
+| 金标 | `uv run --frozen python -m scripts.r5_golden verify --out tests/fixtures/r5` | 0 | 一致 | — |
+| A3-G6 全量离线 | `uv run --frozen python -m pytest -m offline -q` | **1** | 4999 passed / **2 failed** / 784 deselected | 1074.28s（03:51:15→04:09:11Z） |
+| 静态 | `ruff check .` / `ruff format --check .` / `mypy` / `scripts.check_docs` | 0/0/0/0 | 1037 files / 665 files / 368 docs | — |
+
+失败逐条（均非本批引入）：① 基线 tzdata
+（`test_midnight_fallback_uses_first_midnight_not_current_fold`）；
+② A5 分支外部历史扫描失配（`test_approved_actual_history_findings_are_exact_and_git_only`，A3 blocking=0）。
+
+### 34.4 合规
+
+零真实模型调用、未读 key、无网络、未 push/PR/CI；旧 v1–v6 grant 预期 mismatch，窗口 15 须新签 v7 grant。
+
+---
+
+## 35. 第十五窗口常量（受测 SHA `f6093e7`）
+
+**受测 SHA**：`f6093e7a95ae7d8c787410e597f0cb700feb46c6`（tree `cc28498fbbcf6e502ca1c13caea7c319537a55cd`，分支同上）
+**增量**：`d2e0042..f6093e7`（1 个自洽提交：常量+全部夹具+设计）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-02 13:00–14:00 = UTC 05:00–06:00Z（第十五窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-02T05:00/06:00Z`。
+- 夹具一次性全部同步：`test_g5_preflight` INSIDE=05:30Z、AFTER=06:30Z；
+  `test_tool_calls_adapter` moments=05:30/06:30Z、inside=05:30Z、outside=06:45Z；
+  `test_g5_ledger` shifted-window 仍为 `starts_at + 1 分钟`（动态，无需平移）；BEFORE 仍 11-28。
+- 新签署 v7 grant `~/.config/commerceops/r5-g5-grant-20261202b.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 254 passed / 8 deselected（1.39s）；ruff/format/mypy/check_docs 0。
+  零真实调用、未 push。

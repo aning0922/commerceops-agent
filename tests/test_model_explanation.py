@@ -379,7 +379,7 @@ def test_bad_raw_response(payload: bytes, code: str) -> None:
             True,
         ),
         (
-            {"usage": {"prompt_tokens": 8001, "completion_tokens": 1, "total_tokens": 8002}},
+            {"usage": {"prompt_tokens": 15361, "completion_tokens": 1, "total_tokens": 15362}},
             "INPUT_BUDGET",
             True,
         ),
@@ -444,7 +444,7 @@ def test_envelope_normalization(change: dict[str, Any], code: str, stop: bool) -
         ({"admission": None}, "ADMISSION_REQUIRED"),
         ({"admission": LedgerStub(False)}, "BUDGET_DENIED"),
         ({"token_counter": None}, "TOKEN_COUNT_UNVERIFIED"),
-        ({"token_counter": Counter(8001)}, "INPUT_BUDGET"),
+        ({"token_counter": Counter(15361)}, "INPUT_BUDGET"),
         ({"token_counter": Counter(0)}, "INPUT_BUDGET"),
         ({"token_counter": Counter(True)}, "INPUT_BUDGET"),
     ],
@@ -649,9 +649,11 @@ def test_all_frozen_scenarios_preserve_every_field_and_hash() -> None:
 
 def test_input_and_output_limit_inclusive_and_duplicate_sku_rejected() -> None:
     response = envelope(
-        usage={"prompt_tokens": 8000, "completion_tokens": 800, "total_tokens": 8800}
+        usage={"prompt_tokens": 15360, "completion_tokens": 800, "total_tokens": 16160}
     )
-    result = run(adapter(lambda _: httpx.Response(200, json=response), token_counter=Counter(8000)))
+    result = run(
+        adapter(lambda _: httpx.Response(200, json=response), token_counter=Counter(15360))
+    )
     assert result.narrative_mode == "model_selected"
     duplicate = json.dumps({"highlights": [json.loads(VALID)["highlights"][0]] * 2})
     result = run(adapter(lambda _: httpx.Response(200, json=envelope(duplicate))))

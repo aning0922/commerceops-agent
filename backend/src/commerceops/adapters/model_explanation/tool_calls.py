@@ -58,6 +58,21 @@ SYSTEM_PROMPT = (
     '"claims":[{"kind":"fact","refs":["<evidence_id>"]}]}。'
     "金额与数量只能引用 evidence_id，不得自行给出权威数值；"
     "based_on 只能引用本次已返回结果的 tool_call_id。"
+    "边界（超过即 budget_exceeded，不会放宽）："
+    "订单窗口跨度不得超过 30 天；SKU 总数不得超过 100；"
+    "单轮最多 3 次模型决策、4 次工具调用、10000 扫描行；"
+    "利润期间必须在上下文期间内且跨度不超过 30 天。"
+    "datetime 必须带时区偏移（如 +00:00）；订单窗口必须在上下文 "
+    "period_from–period_to 内，所有窗口合计跨度 ≤30 天；"
+    "SKU 使用上下文 initial_skus。"
+    "若问题涉及多个业务域（例如利润与库存），必须对每个涉及的域分别调用工具后再输出 final；"
+    "final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final。"
+    "`fact` claim 必须恰好 1 个 ref；"
+    "`compare` claim 必须恰好 2 个 refs（同一 SKU 与指标、两个不同期间）。"
+    "引用多个事实时，写成多条 `fact` claim（每条 1 个 ref）；"
+    "所有 claim 的 refs 并集必须等于 evidence_refs（不得遗漏、不得重复）。"
+    "所有时间参数必须落在 context 的 period_from–period_to 内；"
+    "不要把“上月/本月”等相对说法解释为期间外的月份。"
 )
 
 
@@ -70,6 +85,8 @@ class _ReplyFailure(Exception):
 def _mapped(code: str) -> ModelPortError:
     if code == "BUDGET_DENIED":
         return ModelPortError("MODEL_BUDGET_DENIED")
+    if code == "ADMISSION_FAILED":
+        return ModelPortError("ADMISSION_FAILED")
     if code == "TIMEOUT":
         return ModelPortError("MODEL_TIMEOUT")
     if code in {
@@ -200,6 +217,11 @@ class ToolCallModelAdapter:
             raise ModelPortError("MODEL_TIMEOUT") from None
         except ModelPortError:
             raise
+        except ValueError as exc:
+            # 计数器/渲染剖面拒绝使用独立码，其余计数异常仍归 MODEL_INVALID。
+            if "TOKENIZER_PROFILE_DENIED" in str(exc):
+                raise ModelPortError("MODEL_PROFILE_DENIED") from None
+            raise ModelPortError("MODEL_INVALID") from None
         except Exception:
             raise ModelPortError("MODEL_INVALID") from None
         if (
@@ -208,9 +230,11 @@ class ToolCallModelAdapter:
             or count.evidence not in {"verified_tokenizer", "offline_stub"}
             or (self._offline is None and count.evidence != "verified_tokenizer")
             or type(count.input_tokens) is not int
-            or not 1 <= count.input_tokens <= MAX_INPUT
         ):
             raise ModelPortError("MODEL_INVALID")
+        if not 1 <= count.input_tokens <= MAX_INPUT:
+            # 输入预算与剖面拒绝分开：便于直接定位提示规模问题。
+            raise ModelPortError("MODEL_INPUT_LIMIT")
         if self._offline is None and self._pricing is None:
             raise ModelPortError("MODEL_INVALID")
         body = json.dumps(
@@ -303,6 +327,9 @@ class ToolCallModelAdapter:
                             # 无论成功/失败，只要收到响应即回填台账；未知 usage/cost 记 null。
                             self._ledger.settle(request_id, reply.usage, reply.cost_estimate)
                         self._replies.append(reply)
+                        if reply.error_code == "TRUNCATED":
+                            # 输出达到 MAX_OUTPUT 被截断：单独成码，便于定位。
+                            raise ModelPortError("MODEL_OUTPUT_LIMIT")
                         if reply.error_code is not None:
                             raise _ReplyFailure(reply.error_code)
                         if reply.usage and reply.usage.input_tokens > count.input_tokens:
