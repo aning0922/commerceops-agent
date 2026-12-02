@@ -44,7 +44,7 @@ def _payload(name: str, args: dict[str, object]) -> str:
 
 
 def test_signed_tool_mapping_is_exact() -> None:
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v6"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v7"
     assert MODEL_TOOL_MAP == {
         "get_product_identity": "commerce.read_products",
         "get_orders_summary": "commerce.read_orders",
@@ -184,12 +184,13 @@ def test_system_prompt_states_contract_bounds() -> None:
     assert "final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final" in SYSTEM_PROMPT
     assert "所有时间参数必须落在 context 的 period_from–period_to 内" in SYSTEM_PROMPT
     assert "不要把“上月/本月”等相对说法解释为期间外的月份" in SYSTEM_PROMPT
-    assert "每条 claim 的 refs 最多 2 条" in SYSTEM_PROMPT
-    assert "拆分为多条 claim（每条 1–2 个 refs）" in SYSTEM_PROMPT
+    assert "`fact` claim 必须恰好 1 个 ref" in SYSTEM_PROMPT
+    assert "`compare` claim 必须恰好 2 个 refs（同一 SKU 与指标、两个不同期间）" in SYSTEM_PROMPT
+    assert "写成多条 `fact` claim（每条 1 个 ref）" in SYSTEM_PROMPT
     assert "所有 claim 的 refs 并集必须等于 evidence_refs" in SYSTEM_PROMPT
     from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
 
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v6"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v7"
 
 
 def test_default_scenario_question_is_period_explicit() -> None:
