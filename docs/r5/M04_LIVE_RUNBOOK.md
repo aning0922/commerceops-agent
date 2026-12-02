@@ -78,6 +78,10 @@ uv run python -m scripts.r5_m04_live_runbook --mode live --start-pg --live-execu
 
 不落问题原文（只存 SHA-256）、不落 cookie/CSRF、不落 key 内容或模型提示词。
 
+`assertions.two_domains` 表示 traces 中至少出现 **2 个不同业务域**（不写死组合；
+离线 stub 的 `{inventory, orders}` 与窗口 17 live 的 `{profit, inventory}` 均为 true；
+同一域重复或单域为 false）。
+
 **provider 字段按实际路径取值（P1-01 修复）**：
 
 | 路径 | `actual_provider_requests` | `key_read` |
