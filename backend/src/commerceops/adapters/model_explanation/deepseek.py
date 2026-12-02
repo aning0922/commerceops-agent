@@ -30,6 +30,10 @@ from commerceops.application.model_explanation.contracts import (
 )
 from commerceops.application.model_explanation.service import strict_json
 
+# P204 的持久预算合同（model_budget_repository）为 8000/800；解释/路由适配器
+# 固定 800，不随 contracts.MAX_OUTPUT 变化。
+EXPLANATION_MAX_OUTPUT = 800
+
 BASE_URL = "https://api.deepseek.com"
 DEADLINE_SECONDS = 20.0
 MAX_RESPONSE_BYTES = 65_536
@@ -76,7 +80,13 @@ def usage_from(value: object) -> Usage | None:
     return Usage(prompt, completion, total)
 
 
-def parse_response(body: bytes, reply: ModelReply, pricing: Pricing | None) -> ModelReply:
+def parse_response(
+    body: bytes,
+    reply: ModelReply,
+    pricing: Pricing | None,
+    *,
+    max_output: int = MAX_OUTPUT,
+) -> ModelReply:
     try:
         value = strict_json(body.decode("utf-8"))
     except (ValueError, UnicodeError, RecursionError):
@@ -95,7 +105,7 @@ def parse_response(body: bytes, reply: ModelReply, pricing: Pricing | None) -> M
         return replace(reply, error_code="UNKNOWN_USAGE", stop_required=True)
     if usage.input_tokens > MAX_INPUT:
         return replace(reply, error_code="INPUT_BUDGET", stop_required=True)
-    if usage.output_tokens > MAX_OUTPUT:
+    if usage.output_tokens > max_output:
         return replace(reply, error_code="OUTPUT_BUDGET", stop_required=True)
     if cost is None:
         return replace(reply, error_code="UNKNOWN_COST", stop_required=True)
@@ -200,7 +210,7 @@ class DeepSeekAdapter:
                 "thinking": {"type": "disabled"},
                 "stream": False,
                 "response_format": {"type": "json_object"},
-                "max_tokens": MAX_OUTPUT,
+                "max_tokens": EXPLANATION_MAX_OUTPUT,
             },
             ensure_ascii=True,
             separators=(",", ":"),
@@ -215,10 +225,12 @@ class DeepSeekAdapter:
             MODEL,
             self._prompt_version,
             count.input_tokens,
-            MAX_OUTPUT,
+            EXPLANATION_MAX_OUTPUT,
             count.tokenizer_version,
             self._pricing.version if self._pricing else None,
-            self._pricing.cost(count.input_tokens, MAX_OUTPUT) if self._pricing else None,
+            self._pricing.cost(count.input_tokens, EXPLANATION_MAX_OUTPUT)
+            if self._pricing
+            else None,
             "offline_stub" if self._offline is not None else "actual_provider",
         )
         reply = replace(reply, request_id=request_id)
@@ -275,7 +287,12 @@ class DeepSeekAdapter:
                                 raise SafeFailure("RESPONSE_TOO_LARGE")
                             collected.extend(chunk)
                         remaining(deadline)
-                        reply = parse_response(bytes(collected), reply, self._pricing)
+                        reply = parse_response(
+                            bytes(collected),
+                            reply,
+                            self._pricing,
+                            max_output=EXPLANATION_MAX_OUTPUT,
+                        )
                         remaining(deadline)
                         if reply.usage and reply.usage.input_tokens > count.input_tokens:
                             # 计数不再可信：调用方必须停止，保留实际usage/cost，不自动重试。

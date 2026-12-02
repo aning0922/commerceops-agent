@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 from commerceops.adapters.commerce.mock import Fixture, MockCommerce
+from commerceops.application.commerce.readonly_inquiry_contracts import ReadResult
 from commerceops.application.commerce.readonly_inquiry_tools import MockReadFacade
 from commerceops.application.r5 import contracts as dto
 from commerceops.application.r5.agent.contracts import (
@@ -17,6 +18,8 @@ from commerceops.application.r5.agent.contracts import (
     AgentOutcome,
     AgentResult,
     ProfitArgs,
+    ProfitCall,
+    ProfitResult,
 )
 from commerceops.application.r5.agent.loop import CONTRACT_LIMITS, TurnLimits, run_turn
 from commerceops.application.r5.agent.registry import ToolBinding, ToolRegistry, ToolSpec
@@ -97,8 +100,70 @@ def facade() -> MockReadFacade:
     return MockReadFacade(MockCommerce(commerce_fixture()))
 
 
-def default_tools(profit_shop: str = "shop-a") -> ToolRegistry:
-    return default_registry(facade(), profit_source(profit_shop))
+# 窗口 6 实测：模型用 M3 夹具 SKU 查询利润，而 R5 compute 只接受 `shop_key/` 前缀键。
+# live 演示在端口层做 SKU 别名（canonical= R5 键），结果再映射回请求键；
+# 产品 contracts/tools 零改动，默认（非 live）路径完全不变。
+LIVE_SKU_MAP = {
+    "sku/shop-a/100/p": "shop-a/sku-a1",
+    "sku/shop-a/101/p": "shop-a/sku-a2",
+}
+
+
+class _AliasProfitPort:
+    def __init__(self, source: SyntheticProfitSource) -> None:
+        self._tool = ProfitTool(source)
+
+    async def read(
+        self,
+        context: AgentContext,
+        call: AgentCall,
+        *,
+        deadline: float,
+        rows_remaining: int,
+    ) -> ReadResult | ProfitResult:
+        if not isinstance(call, ProfitCall):
+            raise ValueError("UNSUPPORTED_TOOL")
+        canonical = tuple(LIVE_SKU_MAP.get(sku, sku) for sku in call.args.skus)
+        forwarded = call.model_copy(
+            update={"args": call.args.model_copy(update={"skus": canonical})}
+        )
+        result = await self._tool.read(
+            context, forwarded, deadline=deadline, rows_remaining=rows_remaining
+        )
+        if not isinstance(result, ProfitResult) or not result.complete:
+            return result
+        requested = tuple(sorted(set(call.args.skus)))
+        labels = {
+            sku: result.sku_labels[LIVE_SKU_MAP.get(sku, sku)]
+            for sku in requested
+            if LIVE_SKU_MAP.get(sku, sku) in result.sku_labels
+        }
+        return result.model_copy(update={"sku_keys": requested, "sku_labels": labels})
+
+
+def live_profit_source() -> SyntheticProfitSource:
+    return shop_a_complete_source()
+
+
+def default_tools(profit_shop: str = "shop-a", *, complete: bool = False) -> ToolRegistry:
+    base = default_registry(
+        facade(), live_profit_source() if complete else profit_source(profit_shop)
+    )
+    if not complete or profit_shop != "shop-a":
+        return base
+    registry = ToolRegistry()
+    for name in base.names():
+        binding = base.get(name)
+        assert binding is not None
+        port = _AliasProfitPort(live_profit_source()) if name == "r5.read_profit" else binding.port
+        registry.register(ToolBinding(spec=binding.spec, port=port))
+    return registry
+
+
+def live_tools() -> ToolRegistry:
+    """live 演示专用注册表：complete 利润源 + M3↔R5 SKU 别名端口。"""
+
+    return default_tools(complete=True)
 
 
 def profit_registry(source: SyntheticProfitSource, cap: int = 2) -> ToolRegistry:
@@ -181,7 +246,7 @@ class AllowIdentity:
 def context(
     *,
     shop_key: str = "shop-a",
-    question: str = "比较上月利润与库存",
+    question: str = "分析 2026-10 期间的利润与库存状况",
     initial_skus: tuple[str, ...] = COMMERCE_SKUS,
 ) -> AgentContext:
     return AgentContext(

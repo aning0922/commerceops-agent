@@ -2,12 +2,13 @@
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal, Protocol, Self
 from uuid import UUID
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from commerceops.application.commerce.contracts import Timezone as CommerceTimezone
 from commerceops.application.commerce.readonly_inquiry_contracts import (
@@ -78,6 +79,10 @@ ModelFailureCode = Literal[
     "MODEL_BUDGET_DENIED",
     "MODEL_UNAVAILABLE",
     "MODEL_INVALID",
+    "MODEL_PROFILE_DENIED",
+    "MODEL_INPUT_LIMIT",
+    "MODEL_OUTPUT_LIMIT",
+    "ADMISSION_FAILED",
 ]
 ProfitMetric = Literal[
     "net_sales",
@@ -162,10 +167,38 @@ class ModelProductsCall(Strict):
     args: ProductsArgs
 
 
+class ModelWindow(Strict):
+    """模型可见时间窗：naive 按 UTC 归一化，aware 原样保留；内部 Window 仍严格。"""
+
+    start: datetime
+    end: datetime
+
+    def _normalized(self) -> tuple[datetime, datetime]:
+        start = self.start if self.start.utcoffset() is not None else self.start.replace(tzinfo=UTC)
+        end = self.end if self.end.utcoffset() is not None else self.end.replace(tzinfo=UTC)
+        return start, end
+
+    @model_validator(mode="after")
+    def valid(self) -> Self:
+        start, end = self._normalized()
+        if start >= end:
+            raise ValueError("INVALID_WINDOW")
+        return self
+
+    def to_window(self) -> Window:
+        start, end = self._normalized()
+        return Window(start=start, end=end)
+
+
+class ModelOrdersArgs(Strict):
+    skus: tuple[Key, ...] = Field(min_length=1, max_length=100)
+    windows: tuple[ModelWindow, ...] = Field(min_length=1, max_length=2)
+
+
 class ModelOrdersCall(Strict):
     tool_call_id: Key
     name: Literal["get_orders_summary"]
-    args: OrdersArgs
+    args: ModelOrdersArgs
 
 
 class ModelInventoryCall(Strict):
@@ -195,7 +228,12 @@ def canonical_call(call: ModelCall | object) -> AgentCall:
         )
     if isinstance(call, ModelOrdersCall):
         return OrdersCall(
-            tool_call_id=call.tool_call_id, name="commerce.read_orders", args=call.args
+            tool_call_id=call.tool_call_id,
+            name="commerce.read_orders",
+            args=OrdersArgs(
+                skus=call.args.skus,
+                windows=tuple(window.to_window() for window in call.args.windows),
+            ),
         )
     if isinstance(call, ModelInventoryCall):
         return InventoryCall(
@@ -216,10 +254,21 @@ class ToolRequest(Strict):
 AGENT_CHOICE: TypeAdapter[ToolRequest | Final] = TypeAdapter(
     Annotated[ToolRequest | Final, Field(discriminator="kind")]
 )
+# 有界容忍：仅接受整段（strip 后）纯 JSON，或恰好一层 ```json 围栏且块外无其他字符。
+FENCE_PATTERN = re.compile(r"^```json\n(.*)\n```$", re.DOTALL)
+EXCERPT_LIMIT = 2048
+
+
+def _json_text(raw: str) -> str:
+    text = raw.strip()
+    matched = FENCE_PATTERN.fullmatch(text)
+    if matched is not None:
+        text = matched.group(1).strip()
+    return text
 
 
 def parse_agent_choice(raw: str) -> ToolRequest | Final:
-    """严格解析模型输出：限长、拒绝重复键、按 kind 判别。"""
+    """严格解析模型输出：限长、拒绝重复键、单层 json 围栏容忍、按 kind 判别。"""
 
     def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
         result: dict[str, object] = {}
@@ -231,8 +280,32 @@ def parse_agent_choice(raw: str) -> ToolRequest | Final:
 
     if len(raw.encode()) > 65_536:
         raise ValueError("RESPONSE_TOO_LARGE")
-    json.loads(raw, object_pairs_hook=unique)
-    return AGENT_CHOICE.validate_json(raw)
+    text = _json_text(raw)
+    json.loads(text, object_pairs_hook=unique)
+    return AGENT_CHOICE.validate_json(text)
+
+
+@dataclass(frozen=True)
+class ParseFailure:
+    """解析失败的有界证据：纯数据，不含 traceback/密钥/提示词。"""
+
+    excerpt: str
+    error: str
+
+
+def parse_failure(raw: str, exc: Exception) -> ParseFailure:
+    excerpt = raw[:EXCERPT_LIMIT]
+    if isinstance(exc, ValidationError):
+        parts = [
+            f"{error.get('type')}@{'.'.join(str(part) for part in error.get('loc', ()))}"
+            for error in exc.errors()[:9]
+        ]
+        error = "; ".join(parts)[:512] or "VALIDATION_ERROR"
+    elif isinstance(exc, json.JSONDecodeError):
+        error = f"JSONDecodeError: line {exc.lineno} column {exc.colno}"
+    else:
+        error = f"{type(exc).__name__}: {str(exc)[:256]}"
+    return ParseFailure(excerpt=excerpt, error=error)
 
 
 class ProfitFact(Strict):
@@ -444,6 +517,8 @@ class AgentOutcome:
     provenance_summary: tuple[ProvenanceEntry, ...] = ()
     evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"
     turn_id: int = 1
+    stop_reason: str | None = None
+    observer_error: str | None = None
 
 
 class AgentResult(ResultPayload):
@@ -457,6 +532,8 @@ class AgentResult(ResultPayload):
     evidence_mode: Literal["offline_stub", "actual_provider"] = "offline_stub"  # type: ignore[assignment]
     traces: tuple[AgentTrace, ...] = Field(max_length=4)
     profit_results: tuple[ProfitResult, ...] = Field(default=(), max_length=4)
+    stop_reason: str | None = None
+    observer_error: str | None = None
 
     @model_validator(mode="after")
     def agent_disclosure(self) -> Self:
@@ -496,6 +573,8 @@ class AgentResult(ResultPayload):
             provenance_summary=value.provenance_summary,
             budget=value.budget,
             evidence_mode=value.evidence_mode,
+            stop_reason=value.stop_reason,
+            observer_error=value.observer_error,
         )
 
     def outcome(self) -> "Outcome":

@@ -5,7 +5,10 @@ import json
 from typing import Literal
 
 import pytest
-from commerceops.adapters.model_explanation.tool_calls import build_tool_messages
+from commerceops.adapters.model_explanation.tool_calls import (
+    SYSTEM_PROMPT,
+    build_tool_messages,
+)
 from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
 from commerceops.application.r5.agent.contracts import (
     MODEL_TOOL_MAP,
@@ -41,7 +44,7 @@ def _payload(name: str, args: dict[str, object]) -> str:
 
 
 def test_signed_tool_mapping_is_exact() -> None:
-    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v1"
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v7"
     assert MODEL_TOOL_MAP == {
         "get_product_identity": "commerce.read_products",
         "get_orders_summary": "commerce.read_orders",
@@ -161,3 +164,40 @@ def test_model_prompt_receives_only_visible_tool_names() -> None:
     assert {row["name"] for row in data["results"]} <= set(MODEL_TOOL_NAMES)
     for name in INTERNAL_NAMES:
         assert name not in payload
+
+
+def test_system_prompt_states_contract_bounds() -> None:
+    """A3-D3：提示词显式声明边界，且不放宽任何合同上限。"""
+
+    assert "订单窗口跨度不得超过 30 天" in SYSTEM_PROMPT
+    assert "SKU 总数不得超过 100" in SYSTEM_PROMPT
+    assert "单轮最多 3 次模型决策、4 次工具调用、10000 扫描行" in SYSTEM_PROMPT
+    assert "利润期间必须在上下文期间内且跨度不超过 30 天" in SYSTEM_PROMPT
+    assert "datetime 必须带时区偏移（如 +00:00）" in SYSTEM_PROMPT
+    assert "订单窗口必须在上下文 " in SYSTEM_PROMPT
+    assert "所有窗口合计跨度 ≤30 天" in SYSTEM_PROMPT
+    assert "SKU 使用上下文 initial_skus" in SYSTEM_PROMPT
+    assert (
+        "若问题涉及多个业务域（例如利润与库存），必须对每个涉及的域分别调用工具后再输出 final"
+        in SYSTEM_PROMPT
+    )
+    assert "final 的 claims 需覆盖问题的每一部分；仅覆盖部分域时不得输出 final" in SYSTEM_PROMPT
+    assert "所有时间参数必须落在 context 的 period_from–period_to 内" in SYSTEM_PROMPT
+    assert "不要把“上月/本月”等相对说法解释为期间外的月份" in SYSTEM_PROMPT
+    assert "`fact` claim 必须恰好 1 个 ref" in SYSTEM_PROMPT
+    assert "`compare` claim 必须恰好 2 个 refs（同一 SKU 与指标、两个不同期间）" in SYSTEM_PROMPT
+    assert "写成多条 `fact` claim（每条 1 个 ref）" in SYSTEM_PROMPT
+    assert "每条 claim 的 refs 最多 2 条" not in SYSTEM_PROMPT
+    assert "所有 claim 的 refs 并集必须等于 evidence_refs" in SYSTEM_PROMPT
+    from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
+
+    assert TOOLS_PROMPT_VERSION == "r5-agent-tool-v7"
+
+
+def test_default_scenario_question_is_period_explicit() -> None:
+    """批 12：默认问题必须显式锚定期间，不得使用“上月/本月”等相对说法。"""
+
+    question = support.context().question
+    assert question == "分析 2026-10 期间的利润与库存状况"
+    assert "上月" not in question and "本月" not in question
+    assert "2026-10" in question

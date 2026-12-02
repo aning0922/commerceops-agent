@@ -104,7 +104,7 @@ def test_offline_probe_returns_strict_json_channel() -> None:
             "thinking": {"type": "disabled"},
             "stream": False,
             "response_format": {"type": "json_object"},
-            "max_tokens": 800,
+            "max_tokens": 2048,
         }
     ]
     user = json.loads(bodies[0]["messages"][1]["content"])
@@ -133,13 +133,14 @@ def _grant() -> U01Grant:
 def test_live_construction_requires_effective_u01_window() -> None:
     with pytest.raises(U01NotEffective):
         _adapter(_handler(CALL, []), offline_transport=None)
-    # 签单窗口之外的 grant（时间不符）在构造时即拒绝。
+    # 签单窗口之外的 grant（时钟在窗口前/后）在构造时即拒绝，与真实日期无关。
+    outside = lambda: datetime(2026, 12, 2, 6, 45, tzinfo=UTC)  # noqa: E731
     with pytest.raises(U01NotEffective):
-        _adapter(_handler(CALL, []), offline_transport=None, grant=_grant())
+        _adapter(_handler(CALL, []), offline_transport=None, grant=_grant(), clock=outside)
 
 
 def test_live_grant_expiry_mid_run_is_refused_before_network(tmp_path: Path) -> None:
-    moments = [datetime(2026, 11, 29, 3, 0, tzinfo=UTC)]
+    moments = [datetime(2026, 12, 2, 5, 30, tzinfo=UTC)]
     ledger = g5_support.ledger(tmp_path / "ledger.json")
     adapter = _adapter(
         _handler(CALL, []),
@@ -150,7 +151,7 @@ def test_live_grant_expiry_mid_run_is_refused_before_network(tmp_path: Path) -> 
         clock=lambda: moments[0],
     )
     assert adapter.evidence_mode == "actual_provider"
-    moments[0] = datetime(2026, 11, 29, 5, 0, tzinfo=UTC)
+    moments[0] = datetime(2026, 12, 2, 6, 30, tzinfo=UTC)
     with pytest.raises(ModelPortError) as caught:
         asyncio.run(adapter.choose(support.context(), ()))
     assert caught.value.code == "U01_NOT_EFFECTIVE"
@@ -164,7 +165,7 @@ def test_budget_denied_maps_to_model_budget_denied() -> None:
 
 
 def test_live_requires_g5_ledger_as_admission(tmp_path: Path) -> None:
-    inside = lambda: datetime(2026, 11, 29, 3, 0, tzinfo=UTC)  # noqa: E731
+    inside = lambda: datetime(2026, 12, 2, 5, 30, tzinfo=UTC)  # noqa: E731
     with pytest.raises(ValueError, match="LEDGER_REQUIRED"):
         _adapter(
             _handler(CALL, []),
@@ -193,6 +194,22 @@ def test_live_requires_g5_ledger_as_admission(tmp_path: Path) -> None:
         clock=inside,
     )
     assert adapter.evidence_mode == "actual_provider"
+
+
+def test_output_limit_is_inclusive_at_2048() -> None:
+    """A3-O1：2048 输出可接受；2049 仍按 OUTPUT_BUDGET 拒绝为 MODEL_INVALID。"""
+
+    at_limit = envelope(CALL)
+    at_limit["usage"] = {"prompt_tokens": 100, "completion_tokens": 2048, "total_tokens": 2148}
+    adapter = _adapter(lambda request: httpx.Response(200, json=at_limit))
+    assert asyncio.run(adapter.choose(support.context(), ())) == CALL
+
+    over = envelope(CALL)
+    over["usage"] = {"prompt_tokens": 100, "completion_tokens": 2049, "total_tokens": 2149}
+    adapter = _adapter(lambda request: httpx.Response(200, json=over))
+    with pytest.raises(ModelPortError) as caught:
+        asyncio.run(adapter.choose(support.context(), ()))
+    assert caught.value.code == "MODEL_INVALID"
 
 
 def test_provider_native_tool_calls_are_refused() -> None:
