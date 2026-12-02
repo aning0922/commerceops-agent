@@ -92,7 +92,7 @@ def test_live_malformed_grant_is_model_not_enabled(tmp_path: Path) -> None:
             pricing=tmp_path / "pricing.json",
             ledger=tmp_path / "ledger.json",
         ),
-        clock=lambda: datetime(2026, 12, 2, 14, 30, tzinfo=UTC),
+        clock=lambda: datetime(2026, 12, 2, 15, 45, tzinfo=UTC),
     )
     with pytest.raises(ModelNotEnabled) as caught:
         _chooser(runtime)
