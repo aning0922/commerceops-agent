@@ -146,7 +146,7 @@ test('A5-G1: full chain with server-echoed card and readback at 1440/1280/390',a
   const observations:Json={};
   await login(page,loginName(1),loginPassword(1));
   await openWorkspace(page);
-  await expect(page.getByRole('status').filter({hasText:'模型未启用'})).toBeVisible();
+  await expect(page.getByRole('status',{name:'Agent 模型状态'}).filter({hasText:'Agent 未调用'})).toBeVisible();
   await chooseShop(page,shopA);
   const created=await sampleDraft(page);
   const draft=created.draft as Json;

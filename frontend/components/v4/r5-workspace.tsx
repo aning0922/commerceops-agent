@@ -1,10 +1,10 @@
 'use client';
 
 import {useRef,useState,type FormEvent} from 'react';
-import type {R5Context,R5Draft,R5DraftForm,R5Lookup,R5Receipt,R5SessionInfo} from '../../lib/r5-types';
-import {R5_EMPTY_FORM,R5_SOURCE_KINDS} from '../../lib/r5-types';
-import type {FormIssue} from '../../lib/r5-state';
-import {draftReadyForDecision,operatorShops} from '../../lib/r5-state';
+import type {R5AgentFailure,R5AgentForm,R5AgentTurn,R5AgentTurnInput,R5Context,R5Draft,R5DraftForm,R5Lookup,R5Receipt,R5SessionInfo} from '../../lib/r5-types';
+import {R5_EMPTY_AGENT_FORM,R5_EMPTY_FORM,R5_SOURCE_KINDS} from '../../lib/r5-types';
+import type {AgentFormIssue,FormIssue} from '../../lib/r5-state';
+import {agentTurnBodyFromForm,draftReadyForDecision,errorMessage,operatorShops,validateAgentForm} from '../../lib/r5-state';
 import type {R5PendingRecord} from '../../lib/r5-pending';
 import {Badge,Field,KV,Notice,Panel,StatusPill} from './r5-ui';
 import type {R5Notice} from './r5-ui';
@@ -22,7 +22,24 @@ const SAMPLE:R5DraftForm={
   source_ref:'r5-golden-1/shop-a/2026-10',
 };
 
-export function R5Workspace({session,context,contextState,selectedShop,onSelectShop,draft,draftBusy,receipt,lookup,pending,busy,notice,blocked,onCreate,onDecide,onLookupPending,onReRead,onClearDraft,onLogout,onRefresh}:{
+// Request input only (not business facts): the deployment's external shop key is not exposed by
+// the A4 context, so the sample fills it explicitly for the local fixture deployment.
+const SAMPLE_TURN:R5AgentForm={
+  shop_key:'shop-a',
+  question:'分析 2026-10 期间的库存与订单情况',
+  period_from:'2026-10-01',
+  period_to:'2026-10-31',
+  skus:'',
+};
+
+function AgentStatusPill({status}:{status:string}){
+  const tone=status==='complete'?'ok'
+    :status==='clarify'||status==='unsupported'||status==='insufficient_evidence'?'warn'
+      :'danger';
+  return <Badge tone={tone}>{status}</Badge>;
+}
+
+export function R5Workspace({session,context,contextState,selectedShop,onSelectShop,draft,draftBusy,receipt,lookup,pending,agentTurn,agentBusy,agentFailure,onAgentTurn,busy,notice,blocked,onCreate,onDecide,onLookupPending,onReRead,onClearDraft,onLogout,onRefresh}:{
   session:R5SessionInfo|null;
   context:R5Context|null;
   contextState:'idle'|'loading'|'error';
@@ -33,6 +50,10 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
   receipt:R5Receipt|null;
   lookup:R5Lookup|null;
   pending:R5PendingRecord|null;
+  agentTurn:R5AgentTurn|null;
+  agentBusy:boolean;
+  agentFailure:R5AgentFailure|null;
+  onAgentTurn:(input:R5AgentTurnInput)=>Promise<void>;
   busy:boolean;
   notice:R5Notice|null;
   blocked:boolean;
@@ -46,6 +67,9 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
 }){
   const [form,setForm]=useState<R5DraftForm>(R5_EMPTY_FORM);
   const [issue,setIssue]=useState<FormIssue|null>(null);
+  const [agentForm,setAgentForm]=useState<R5AgentForm>(R5_EMPTY_AGENT_FORM);
+  const [agentIssue,setAgentIssue]=useState<AgentFormIssue|null>(null);
+  const lastAgentInput=useRef<R5AgentTurnInput|null>(null);
   const [decision,setDecision]=useState<'confirm'|'reject'|null>(null);
   const [reason,setReason]=useState('');
   const [reasonIssue,setReasonIssue]=useState('');
@@ -53,8 +77,12 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
   const opener=useRef<HTMLButtonElement|null>(null);
   const shops=operatorShops(context);
   const ready=!!session&&!!context&&draftReadyForDecision(draft,context)&&!receipt&&!blocked;
+  const modelDisabled=agentFailure?.code==='MODEL_NOT_ENABLED';
   const update=<K extends keyof R5DraftForm>(key:K,value:R5DraftForm[K])=>{
     setForm(current=>({...current,[key]:value}));
+  };
+  const updateAgent=<K extends keyof R5AgentForm>(key:K,value:R5AgentForm[K])=>{
+    setAgentForm(current=>({...current,[key]:value}));
   };
   async function submit(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
@@ -62,6 +90,23 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
     const result=await onCreate(form);
     if(result.ok) setForm(R5_EMPTY_FORM);
     else if(result.issue) setIssue(result.issue);
+  }
+  async function submitAgent(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    setAgentIssue(null);
+    const invalid=validateAgentForm(agentForm);
+    if(invalid){setAgentIssue(invalid);return;}
+    const input=agentTurnBodyFromForm(agentForm);
+    lastAgentInput.current=input;
+    await onAgentTurn(input);
+  }
+  async function retryAgent(){
+    const input=lastAgentInput.current;
+    if(input) await onAgentTurn(input);
+  }
+  function enterDraft(){
+    document.getElementById('r5-draft')?.scrollIntoView({block:'start'});
+    document.getElementById('r5-draft-sample')?.focus();
   }
   function openDecision(kind:'confirm'|'reject',button:HTMLButtonElement){
     opener.current=button;setReason('');setReasonIssue('');setDecision(kind);dialog.current?.showModal();
@@ -83,11 +128,11 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
       <div>
         <a className={styles.breadcrumb} href="/r5">← 首页</a>
         <h1>Agent 主会话</h1>
-        <p className={styles.muted}>人工请求 → 服务端草稿 → 人工确认/拒绝 → 内部任务回读</p>
+        <p className={styles.muted}>提问 → 后端只读 Agent（默认离线 stub）→ 人工草稿 → 人工确认/拒绝 → 内部任务回读</p>
       </div>
       <div className={styles.row}>
         <label className={styles.inlineLabel} htmlFor="r5-shop">店铺（operator）</label>
-        <select id="r5-shop" value={selectedShop} disabled={busy||draftBusy}
+        <select id="r5-shop" value={selectedShop} disabled={busy||draftBusy||agentBusy}
           onChange={(event)=>onSelectShop(event.target.value)}>
           <option value="">选择店铺</option>
           {shops.map(shop=><option key={shop.shop_id} value={shop.shop_id}>{shop.shop_id} · {shop.currency}</option>)}
@@ -99,9 +144,22 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
       </div>
     </div>
 
-    <div role="status" aria-live="polite" className={styles.modelBanner}>
-      <Badge tone="warn">模型未启用</Badge>
-      <span>G5 独立窗口 NOT_RUN：主会话不生成模型回答，也不调用真实模型；结构化业务卡只由 A4 服务端返回。</span>
+    <div role="status" aria-live="polite" aria-label="Agent 模型状态"
+      className={`${styles.modelBanner} ${modelDisabled?styles.modelBannerWarn:agentTurn?styles.modelBannerOk:styles.modelBannerNeutral}`}>
+      {modelDisabled
+        ?<><Badge tone="warn">模型未启用</Badge><span>后端返回 MODEL_NOT_ENABLED：本次提问未生成任何回答；真实模型需显式配置并在 U-01 窗口内。</span></>
+        :agentTurn
+          ?<><Badge tone={agentTurn.evidence_mode==='offline_stub'?'neutral':'ok'}>
+              {agentTurn.evidence_mode==='offline_stub'?'离线 Agent':'真实模型'}
+            </Badge><span>
+              {agentTurn.evidence_mode==='offline_stub'
+                ?'后端以离线 stub（确定性夹具）运行，不是真实模型；结果不含权威数值。'
+                :'真实模型调用受 U-01 窗口与预算约束；页面只渲染后端返回。'}
+            </span></>
+          :<><Badge tone="neutral">{agentBusy?'Agent 运行中':'Agent 未调用'}</Badge><span>
+              {agentBusy?'正在调用后端只读 Agent；不写业务、不自动重试。'
+                :'真实模型默认未启用；提交问题后由后端返回 evidence_mode（默认离线 stub）。'}
+            </span></>}
     </div>
 
     <Notice notice={notice}/>
@@ -110,12 +168,111 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
 
     <div className={styles.workspaceGrid}>
       <div className={styles.column}>
-        <Panel title="主会话" eyebrow="CONVERSATION">
+        <Panel title="Agent 只读会话" eyebrow="AGENT TURN">
+          <p className={styles.muted}>向后端只读 Agent 提问。默认由离线 stub（确定性夹具）作答；
+            页面只渲染后端返回的轨迹、claims 与证据引用，不生成权威数值。</p>
+          <div className={styles.row}>
+            <button className={styles.secondary} type="button" disabled={!selectedShop||agentBusy}
+              onClick={()=>{setAgentIssue(null);setAgentForm(SAMPLE_TURN);}}>填入演示问题</button>
+            <span className={styles.hint}>样例只是请求输入，不代表业务事实。</span>
+          </div>
+          <form className={styles.form} onSubmit={(event)=>void submitAgent(event)} autoComplete="off">
+            <Field label="问题（1–2000）" htmlFor="r5-agent-question">
+              <textarea id="r5-agent-question" value={agentForm.question} rows={3} maxLength={2000}
+                onChange={(event)=>updateAgent('question',event.target.value)} required/>
+            </Field>
+            <div className={styles.formRow}>
+              <Field label="期间起（YYYY-MM-DD）" htmlFor="r5-agent-from">
+                <input id="r5-agent-from" type="date" value={agentForm.period_from}
+                  onChange={(event)=>updateAgent('period_from',event.target.value)} required/>
+              </Field>
+              <Field label="期间止（YYYY-MM-DD）" htmlFor="r5-agent-to">
+                <input id="r5-agent-to" type="date" value={agentForm.period_to}
+                  onChange={(event)=>updateAgent('period_to',event.target.value)} required/>
+              </Field>
+              <Field label="后端店铺键 shop_key" htmlFor="r5-agent-shop-key"
+                hint="该部署的 external_shop_key（示例部署为 shop-a）；服务端会按会话复核店铺授权。">
+                <input id="r5-agent-shop-key" value={agentForm.shop_key} maxLength={32}
+                  onChange={(event)=>updateAgent('shop_key',event.target.value)} required/>
+              </Field>
+            </div>
+            <Field label="SKU 列表（可选，≤20）" htmlFor="r5-agent-skus"
+              hint="逗号或空白分隔；留空则由后端使用该店铺夹具商品键。">
+              <textarea id="r5-agent-skus" value={agentForm.skus} rows={2}
+                onChange={(event)=>updateAgent('skus',event.target.value)}/>
+            </Field>
+            {agentIssue&&<p role="alert" className={styles.fieldError}>{agentIssue.message}</p>}
+            <button className={styles.button} type="submit" disabled={!selectedShop||!session||agentBusy}>
+              {agentBusy?'Agent 运行中…':'提交提问'}
+            </button>
+          </form>
+
+          {agentFailure&&<div className={`${styles.notice} ${styles.noticeError}`}>
+            <span role="alert">
+              {modelDisabled?'模型未启用：本次提问未生成结果，页面不会伪造回答。':errorMessage(agentFailure.code)}
+            </span>
+            {agentFailure.traceId&&<span className={styles.trace}>trace {agentFailure.traceId}</span>}
+            <div className={styles.row}>
+              <button className={styles.secondary} type="button"
+                disabled={agentBusy||!selectedShop||!session||!lastAgentInput.current}
+                onClick={()=>void retryAgent()}>重试上一次提问</button>
+              <span className={styles.hint}>仅在手动点击时重发；不会自动重试网络。</span>
+            </div>
+          </div>}
+
+          {agentTurn&&<article className={styles.card} aria-label="Agent 运行结果">
+            <div className={styles.cardHead}>
+              <h3>只读 Agent 结果</h3>
+              <div className={styles.badges}>
+                <Badge tone={agentTurn.evidence_mode==='offline_stub'?'neutral':'ok'}>
+                  {agentTurn.evidence_mode==='offline_stub'?'离线 Agent':'真实模型'}
+                </Badge>
+                <AgentStatusPill status={agentTurn.status}/>
+              </div>
+            </div>
+            <dl className={styles.kvList}>
+              <KV label="运行状态">{agentTurn.status}</KV>
+              <KV label="证据模式">{agentTurn.evidence_mode}</KV>
+              <KV label="运行编号 run_id" mono>{agentTurn.run_id}</KV>
+              <KV label="模型调用">{agentTurn.model_calls} / {agentTurn.budget.model_calls_limit}</KV>
+              <KV label="工具调用">{agentTurn.tool_calls} / {agentTurn.budget.tool_calls_limit}</KV>
+              <KV label="扫描行数">{agentTurn.scanned_rows}</KV>
+              <KV label="服务端耗时">{agentTurn.budget.elapsed_ms} ms</KV>
+              {agentTurn.stop_reason&&<KV label="停止原因" mono>{agentTurn.stop_reason}</KV>}
+              {agentTurn.observer_error&&<KV label="观察者错误" mono>{agentTurn.observer_error}</KV>}
+              <KV label="服务端时间" mono>{agentTurn.server_time}</KV>
+            </dl>
+            <h4 className={styles.subhead}>工具轨迹（{agentTurn.traces.length}）</h4>
+            <ul className={styles.sourceList} aria-label="工具轨迹">
+              {agentTurn.traces.length===0&&<li className={styles.muted}>后端未返回工具轨迹。</li>}
+              {agentTurn.traces.map(trace=><li key={trace.tool_call_id}>
+                <Badge tone="neutral">{trace.domain}</Badge>
+                <span className={styles.mono}>{trace.name}</span>
+                <span className={styles.hint}>结果引用 {trace.result_ref}</span>
+              </li>)}
+            </ul>
+            <h4 className={styles.subhead}>Claims 与引用</h4>
+            <p className={styles.muted}>claims {agentTurn.claims.length} 条 · evidence_refs {agentTurn.evidence_refs.length} 个</p>
+            <ul className={styles.sourceList} aria-label="Claims 引用">
+              {agentTurn.claims.length===0&&<li className={styles.muted}>后端未返回 claims。</li>}
+              {agentTurn.claims.map((claim,index)=><li key={`${claim.kind}-${index}`}>
+                <Badge tone="neutral">{claim.kind}</Badge>
+                <span className={styles.mono}>{claim.refs.join(' · ')}</span>
+              </li>)}
+            </ul>
+            <p className={styles.hint}>结果只含只读证据引用，不含权威数值；确认/裁决只能由人工在下方草稿流程完成。</p>
+            {agentTurn.status==='complete'&&<div className={styles.row}>
+              <button className={styles.button} type="button" onClick={enterDraft}>进入草稿/确认（人工）</button>
+            </div>}
+          </article>}
+        </Panel>
+
+        <Panel title="草稿与确认（人工）" eyebrow="DRAFT · DECISION" id="r5-draft">
           {!draft&&<>
             <p className={styles.muted}>输入结构化补货请求。提交后由服务端生成草稿；
               卡片上的数量、状态与来源全部取回包，不回填表单值。</p>
             <div className={styles.row}>
-              <button className={styles.secondary} type="button" disabled={!selectedShop||draftBusy}
+              <button id="r5-draft-sample" className={styles.secondary} type="button" disabled={!selectedShop||draftBusy}
                 onClick={()=>{setIssue(null);setForm(SAMPLE);}}>填入演示样例</button>
               <span className={styles.hint}>样例只是请求输入，不代表真实核算事实。</span>
             </div>
@@ -258,8 +415,13 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
           <dl className={styles.kvList}>
             <KV label="会话">{(session&&`${session.principal_id.slice(0,8)}… · auth_v${session.auth_version}`)||'未登录'}</KV>
             <KV label="店铺">{selectedShop||'未选择'}</KV>
-            <KV label="模型 / Agent">未启用（G5 NOT_RUN）</KV>
-            <KV label="模型预算">未启用</KV>
+            <KV label="模型 / Agent">{agentBusy?'运行中'
+              :modelDisabled?'模型未启用（MODEL_NOT_ENABLED）'
+                :agentTurn?`${agentTurn.evidence_mode==='offline_stub'?'离线 stub':'真实模型'} · ${agentTurn.status}`
+                  :'未调用'}</KV>
+            <KV label="模型预算">{agentTurn
+              ?`模型 ${agentTurn.model_calls}/${agentTurn.budget.model_calls_limit} · 工具 ${agentTurn.tool_calls}/${agentTurn.budget.tool_calls_limit} · ${agentTurn.budget.elapsed_ms} ms`
+              :'未调用'}</KV>
             <KV label="页面权威状态">无（只渲染 API 值）</KV>
           </dl>
         </Panel>

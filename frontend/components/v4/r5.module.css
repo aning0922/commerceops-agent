@@ -60,6 +60,9 @@
 .modelBanner{display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;background:var(--amber-soft);
   border:1px solid #f0dcb2;color:var(--amber);border-radius:var(--radius-card);padding:var(--space-2) var(--space-3);
   font-size:var(--type-13)}
+.modelBannerWarn{background:var(--amber-soft);border-color:#f0dcb2;color:var(--amber)}
+.modelBannerOk{background:var(--teal-soft);border-color:#cfe8e4;color:var(--teal)}
+.modelBannerNeutral{background:var(--soft);border-color:var(--line);color:var(--text)}
 .workspaceGrid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:var(--space-4);margin-top:var(--space-3)}
 .column{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}
 .bubble{background:var(--blue-soft);border-radius:var(--radius-card);padding:var(--space-3) var(--space-4);margin:var(--space-2) 0}

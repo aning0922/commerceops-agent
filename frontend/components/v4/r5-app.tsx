@@ -1,7 +1,7 @@
 'use client';
 
 import {useCallback,useEffect,useRef,useState} from 'react';
-import {R5ApiError,R5Client} from '../../lib/r5-client';
+import {R5ApiError,R5Client,modelNotEnabled} from '../../lib/r5-client';
 import {R5SessionClient,R5SessionError} from '../../lib/r5-session';
 import {
   draftBodyFromForm,draftReadyForDecision,errorMessage,identityKey,samePrincipal,scopeChange,stillCurrentInScope,validateDraftForm,
@@ -9,7 +9,7 @@ import {
 import {
   clearAllPending,clearPending,loadPending,savePending,type R5PendingRecord,
 } from '../../lib/r5-pending';
-import type {R5Context,R5Draft,R5DraftForm,R5Lookup,R5Receipt,R5SessionInfo} from '../../lib/r5-types';
+import type {R5AgentFailure,R5AgentTurn,R5AgentTurnInput,R5Context,R5Draft,R5DraftForm,R5Lookup,R5Receipt,R5SessionInfo} from '../../lib/r5-types';
 import {R5Home} from './r5-home';
 import {R5Workspace} from './r5-workspace';
 import type {R5Notice} from './r5-ui';
@@ -30,6 +30,9 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
   const [lookup,setLookup]=useState<R5Lookup|null>(null);
   const [pending,setPending]=useState<R5PendingRecord|null>(null);
   const [busy,setBusy]=useState(false);
+  const [agentTurn,setAgentTurn]=useState<R5AgentTurn|null>(null);
+  const [agentBusy,setAgentBusy]=useState(false);
+  const [agentFailure,setAgentFailure]=useState<R5AgentFailure|null>(null);
   const [blockedDraft,setBlockedDraft]=useState<string|null>(null);
   const [notice,setNotice]=useState<R5Notice|null>(null);
   const contextRef=useRef<R5Context|null>(null);
@@ -47,6 +50,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     setSession(null);setSessionState('anon');setContext(null);setContextState('idle');
     setDraft(null);setReceipt(null);setLookup(null);setPending(null);
     setSelectedShop('');setDraftBusy(false);setBusy(false);setBlockedDraft(null);
+    setAgentTurn(null);setAgentBusy(false);setAgentFailure(null);
     setNotice(message);
   },[]);
 
@@ -68,6 +72,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
       selectedShopRef.current='';
       setSelectedShop('');
       setDraft(null);setReceipt(null);setLookup(null);setBlockedDraft(null);
+      setAgentTurn(null);setAgentFailure(null);
       setNotice({kind:'warning',message:'店铺授权已失效：已清空草稿、回执与本地选择',trace:null});
     }
   },[invalidateSession]);
@@ -189,6 +194,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
     selectedShopRef.current=id;
     setSelectedShop(id);
     setDraft(null);setReceipt(null);setLookup(null);setPending(null);setBlockedDraft(null);
+    setAgentTurn(null);setAgentFailure(null);
     setNotice(null);
   },[]);
 
@@ -242,6 +248,43 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
       return {ok:false};
     }finally{setDraftBusy(false);}
   },[api,draftBusy,invalidateSession]);
+
+  const runAgentTurn=useCallback(async(input:R5AgentTurnInput)=>{
+    const base=sessionRef.current,shopAtStart=selectedShopRef.current;
+    if(!base||!shopAtStart||agentBusy) return;
+    const basePrincipal={principal_id:base.principal_id,organization_id:base.organization_id,auth_version:base.auth_version};
+    // A late turn must never repaint a different session/shop scope.
+    const stillCurrent=()=>stillCurrentInScope({principal:basePrincipal,shop:shopAtStart},{
+      principal:sessionRef.current
+        ?{principal_id:sessionRef.current.principal_id,organization_id:sessionRef.current.organization_id,auth_version:sessionRef.current.auth_version}
+        :null,
+      shop:selectedShopRef.current,
+      context:contextRef.current,
+    });
+    setAgentBusy(true);setAgentTurn(null);setAgentFailure(null);setNotice(null);
+    try{
+      const result=await api.agentTurn(input,base.csrf_token);
+      if(!stillCurrent()) return;
+      setAgentTurn(result.turn);
+      const mode=result.turn.evidence_mode==='offline_stub'?'离线 Agent（确定性 stub，非真实模型）':'真实模型';
+      setNotice({kind:'status',message:`Agent 运行结束：${result.turn.status}（${mode}）`,trace:result.trace_id});
+    }catch(error){
+      if(error instanceof R5ApiError&&error.status===401){invalidateSession('会话已失效，请重新登录');return;}
+      if(error instanceof R5ApiError&&error.status===403){invalidateSession('当前身份无操作权限，已清空本地状态');return;}
+      if(!stillCurrent()) return;
+      const code=error instanceof R5ApiError?error.code:'NETWORK_REJECTED';
+      setAgentFailure({
+        code,status:error instanceof R5ApiError?error.status:0,
+        traceId:error instanceof R5ApiError?error.traceId:null,
+      });
+      if(modelNotEnabled(error)){
+        // The banner is the fixed "模型未启用" signal; no result or trace is fabricated.
+        setNotice(null);
+        return;
+      }
+      setNotice({kind:'error',message:errorMessage(code),trace:error instanceof R5ApiError?error.traceId:null});
+    }finally{setAgentBusy(false);}
+  },[api,agentBusy,invalidateSession]);
 
   const decide=useCallback(async(decision:'confirm'|'reject',reason:string|null)=>{
     const base=sessionRef.current,current=draft,shopAtStart=selectedShopRef.current;
@@ -381,6 +424,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
       session={session} context={context} contextState={contextState}
       selectedShop={selectedShop} onSelectShop={chooseShop}
       draft={draft} draftBusy={draftBusy} receipt={receipt} lookup={lookup} pending={pending}
+      agentTurn={agentTurn} agentBusy={agentBusy} agentFailure={agentFailure} onAgentTurn={runAgentTurn}
       busy={busy} notice={notice}
       blocked={blockedDraft!==null&&blockedDraft===draft?.draft_id}
       onCreate={createDraft} onDecide={decide} onLookupPending={lookupPending}
