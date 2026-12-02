@@ -7,9 +7,13 @@ from pathlib import Path
 from uuid import UUID
 
 from commerceops.adapters.commerce.mock import Fixture, MockCommerce
-from commerceops.application.commerce.readonly_inquiry_contracts import ReadResult
 from commerceops.application.commerce.readonly_inquiry_tools import MockReadFacade
 from commerceops.application.r5 import contracts as dto
+from commerceops.application.r5.agent.assembly import (
+    COMMERCE_PROFIT_SKU_MAP,
+    AliasProfitPort,
+    complete_profit_source,
+)
 from commerceops.application.r5.agent.contracts import (
     AgentCall,
     AgentChoicePort,
@@ -18,8 +22,6 @@ from commerceops.application.r5.agent.contracts import (
     AgentOutcome,
     AgentResult,
     ProfitArgs,
-    ProfitCall,
-    ProfitResult,
 )
 from commerceops.application.r5.agent.loop import CONTRACT_LIMITS, TurnLimits, run_turn
 from commerceops.application.r5.agent.registry import ToolBinding, ToolRegistry, ToolSpec
@@ -103,42 +105,7 @@ def facade() -> MockReadFacade:
 # 窗口 6 实测：模型用 M3 夹具 SKU 查询利润，而 R5 compute 只接受 `shop_key/` 前缀键。
 # live 演示在端口层做 SKU 别名（canonical= R5 键），结果再映射回请求键；
 # 产品 contracts/tools 零改动，默认（非 live）路径完全不变。
-LIVE_SKU_MAP = {
-    "sku/shop-a/100/p": "shop-a/sku-a1",
-    "sku/shop-a/101/p": "shop-a/sku-a2",
-}
-
-
-class _AliasProfitPort:
-    def __init__(self, source: SyntheticProfitSource) -> None:
-        self._tool = ProfitTool(source)
-
-    async def read(
-        self,
-        context: AgentContext,
-        call: AgentCall,
-        *,
-        deadline: float,
-        rows_remaining: int,
-    ) -> ReadResult | ProfitResult:
-        if not isinstance(call, ProfitCall):
-            raise ValueError("UNSUPPORTED_TOOL")
-        canonical = tuple(LIVE_SKU_MAP.get(sku, sku) for sku in call.args.skus)
-        forwarded = call.model_copy(
-            update={"args": call.args.model_copy(update={"skus": canonical})}
-        )
-        result = await self._tool.read(
-            context, forwarded, deadline=deadline, rows_remaining=rows_remaining
-        )
-        if not isinstance(result, ProfitResult) or not result.complete:
-            return result
-        requested = tuple(sorted(set(call.args.skus)))
-        labels = {
-            sku: result.sku_labels[LIVE_SKU_MAP.get(sku, sku)]
-            for sku in requested
-            if LIVE_SKU_MAP.get(sku, sku) in result.sku_labels
-        }
-        return result.model_copy(update={"sku_keys": requested, "sku_labels": labels})
+LIVE_SKU_MAP = COMMERCE_PROFIT_SKU_MAP
 
 
 def live_profit_source() -> SyntheticProfitSource:
@@ -155,7 +122,7 @@ def default_tools(profit_shop: str = "shop-a", *, complete: bool = False) -> Too
     for name in base.names():
         binding = base.get(name)
         assert binding is not None
-        port = _AliasProfitPort(live_profit_source()) if name == "r5.read_profit" else binding.port
+        port = AliasProfitPort(live_profit_source()) if name == "r5.read_profit" else binding.port
         registry.register(ToolBinding(spec=binding.spec, port=port))
     return registry
 
@@ -197,28 +164,7 @@ def single_tool(profit_shop: str, cap: int) -> ToolRegistry:
 def shop_a_complete_source() -> SyntheticProfitSource:
     """shop-a 补齐缺失成本后 COMPLETE，并保留 600 全店头程（期望值在测试手写）。"""
 
-    base = profit_source("shop-a").dataset
-    extra = dto.CostRecord(
-        sku_key="shop-a/sku-a3",
-        unit_cost="100",
-        currency="TWD",
-        basis="imported_synthetic",
-        source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest="b" * 64, row=2),
-    )
-    return SyntheticProfitSource(
-        ProfitDataset(
-            shop_key=base.shop_key,
-            shop_id=base.shop_id,
-            currency=base.currency,
-            timezone=base.timezone,
-            binding=base.binding,
-            observed_at=base.observed_at,
-            lines=base.lines,
-            costs=base.costs + (extra,),
-            allocations=base.allocations,
-            labels=base.labels,
-        )
-    )
+    return complete_profit_source(profit_source("shop-a"))
 
 
 class AllowIdentity:
