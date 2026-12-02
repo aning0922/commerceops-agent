@@ -1417,3 +1417,20 @@ claims 2–5 把 2 个 refs 放进 `fact` claim，违反 `Claim.arity`（`fact` 
 ### 34.4 合规
 
 零真实模型调用、未读 key、无网络、未 push/PR/CI；旧 v1–v6 grant 预期 mismatch，窗口 15 须新签 v7 grant。
+
+---
+
+## 35. 第十五窗口常量（受测 SHA `f6093e7`）
+
+**受测 SHA**：`f6093e7a95ae7d8c787410e597f0cb700feb46c6`（tree `cc28498fbbcf6e502ca1c13caea7c319537a55cd`，分支同上）
+**增量**：`d2e0042..f6093e7`（1 个自洽提交：常量+全部夹具+设计）。**证据补录提交**：本文件所在提交。
+**窗口**：北京时间 2026-12-02 13:00–14:00 = UTC 05:00–06:00Z（第十五窗口）。
+
+- `tool_ledger.py:26-27`：`U01_WINDOW_START/END = 2026-12-02T05:00/06:00Z`。
+- 夹具一次性全部同步：`test_g5_preflight` INSIDE=05:30Z、AFTER=06:30Z；
+  `test_tool_calls_adapter` moments=05:30/06:30Z、inside=05:30Z、outside=06:45Z；
+  `test_g5_ledger` shifted-window 仍为 `starts_at + 1 分钟`（动态，无需平移）；BEFORE 仍 11-28。
+- 新签署 v7 grant `~/.config/commerceops/r5-g5-grant-20261202b.json` 预检（临时 ledger；
+  key 仅 stat、pricing 读取校验）：**READY / NOT_OPEN / key_read:false / 0 请求 / exit 0**。
+- Gate：`tests/r5` 254 passed / 8 deselected（1.39s）；ruff/format/mypy/check_docs 0。
+  零真实调用、未 push。
