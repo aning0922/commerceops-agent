@@ -50,7 +50,7 @@ def test_grant_rejects_unsiged_fields(override: dict[str, object]) -> None:
 def test_grant_rejects_shifted_window() -> None:
     with pytest.raises(U01ConfigMismatch):
         replace(
-            g5_support.grant(), starts_at=g5_support.grant().starts_at.replace(hour=3)
+            g5_support.grant(), starts_at=g5_support.grant().starts_at.replace(hour=5)
         ).validate()
 
 
