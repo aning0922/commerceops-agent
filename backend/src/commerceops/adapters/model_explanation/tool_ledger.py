@@ -19,7 +19,7 @@ from commerceops.application.model_explanation.contracts import (
 )
 from commerceops.application.r5.agent.contracts import MODEL_TOOL_NAMES
 
-TOOLS_PROMPT_VERSION = "r5-agent-tool-v5"
+TOOLS_PROMPT_VERSION = "r5-agent-tool-v6"
 U01_MAX_CALLS = 60
 U01_BUDGET_USD = Decimal("0.30")
 U01_STAGE_BUDGET_USD = Decimal("0.10")
