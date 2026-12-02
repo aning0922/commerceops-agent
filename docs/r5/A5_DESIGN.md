@@ -20,7 +20,7 @@
 | 路径 | 页面 | 内容 |
 |---|---|---|
 | `/r5` | 首页 | 会话门（登录/退出）、身份与授权店铺、模型/预算状态、进入主会话 |
-| `/r5/session` | Agent 主会话 | 请求编写 → 结构化业务卡 → 确认/拒绝 → 内部任务回读 |
+| `/r5/session` | Agent 主会话 | Agent 提问（M-04 只读端点）→ 轨迹/claims → 结构化业务卡 → 确认/拒绝 → 内部任务回读 |
 
 其余路径 `notFound()`。页面为 `force-dynamic`，服务端只做 route + `approvedApiOrigin` 校验（与 `app/v4/[[...path]]/page.tsx` 同构），不下发任何业务数据。
 
@@ -87,12 +87,24 @@ A5 不做 M1 工作项完成/关闭（`ItemStore` 只认 M1 kind，A4 证据 §5
   `DRAFT_EXPIRED`（410），不主动改状态；A5 不自行判断“已过期”，只展示 `expires_at` 并按服务端
   响应更新。
 
-### 3.3 Agent 主会话的诚实边界
+### 3.3 Agent 主会话（M-04 端点接入）
 
-A3 Agent 主链没有 HTTP 端口（`entrypoints/**` 未改，A3 证据：live 为 NOT_RUN）；真实模型受
-U-01/G5 独立窗口管辖，A5 不调用模型。因此“主会话”是**人工请求 + 服务端草稿/回执**的会话界面：
-页面固定展示“模型/Agent 未启用（G5 未运行）、预算未启用”，不生成任何模型回答，不伪造
-“Agent 建议”；结构化业务卡完全由 `/api/v5` 返回。
+M-04（`13d0947`）提供了 `POST /api/v5/r5/agent/turns`；A5 主会话由“人工请求 + 服务端草稿”
+扩展为“真实调用只读 Agent + 人工草稿/确认”。接线细节、严格解析与 Gate 见
+[A5_AGENT.md](A5_AGENT.md)。要点：
+
+- 请求 `{shop_key, question, period_from, period_to, skus?}`；会话/Origin/CSRF/店铺授权沿用 A4
+  `_boundary`（`commerceops_session` cookie）。响应 `r5-agent-v1` 严格逐字段解析（未知/缺失字段
+  拒绝渲染），不携带 results/权威数值。
+- 默认 `offline_stub`（确定性夹具）；live 需显式配置且 U-01 窗口 ACTIVE，否则 **503
+  `MODEL_NOT_ENABLED`**。页面只在 503 时显示“模型未启用”横幅；`offline_stub` 结果显示
+  “离线 Agent”标识；不伪造回答。
+- `shop_key` 是部署的 `external_shop_key`；A4 `/actions/context` 未下发该键，因此作为**显式请求
+  输入**填写（演示样例预填），服务端按会话重新复核店铺授权；不从前端推导或写死权威映射。
+- `complete` 后提供“进入草稿/确认（人工）”入口；草稿仍由人工填写，绝不用模型/Agent 结果回填。
+- 失败（网络/5xx/合同不符）显示固定文案与 trace，仅提供**手动**重试，不自动重发。
+
+真实模型调用仍受 U-01/G5 独立窗口管辖（本包零真实模型调用）。
 
 ---
 
@@ -187,7 +199,8 @@ U-01/G5 独立窗口管辖，A5 不调用模型。因此“主会话”是**人�
 
 ## 8. 未做 / NOT_RUN / 风险
 
-1. **真实模型/Agent 调用：NOT_RUN**（G5 独立窗口）；主会话不产生模型回答（§3.3）。
+1. **真实模型调用：NOT_RUN**（G5/U-01 独立窗口）；主会话默认走 M-04 离线 stub（§3.3），
+   未启用时显示 503 `MODEL_NOT_ENABLED` 横幅，不伪造回答。
 2. **V4 demo 会话直连 `/api/v5`：不可用**（cookie path `/api/v4`，独立 Store）；未桥接，未改后端（§2）。
 3. **创建结果未知不可原键核对**：A4 无创建请求键/草稿列表（§3.2）；UI 如实提示，不重试。
 4. **工作项完成/关闭**：A4 未提供，A5 不展示未提供的工作项状态（§3.1）。

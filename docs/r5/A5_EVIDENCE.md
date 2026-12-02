@@ -169,3 +169,33 @@
 ### 8.2 修复轮资源
 
 容器 `r5a5-20261128-pg` Exited(0)；卷保留；13000/18081/18082 关闭；临时凭据已删除；回归套件改写的 tracked `frontend/evidence/**` 已恢复，工作树 clean；未 push/PR/CI/模型调用。
+
+---
+
+## 9. Agent 端点接入轮（补充单 `A5_AGENT_2026-12-02`）
+
+**受测代码 SHA**：`7ea20cf`（tree `2c00d56`；其后仅文档）｜**分支**：`codex/r5-a5-agent-20261202`
+**依据**：A5 尖端 `6fdeec1` + M-04 `13d0947`（merge `0b88dc1`）
+**完整设计、Gate 细节与限制**：[A5_AGENT.md](A5_AGENT.md)
+**证据目录（仓库外）**：`~/Library/Application Support/Claude-3p/side-session-notes/local_2a62ea43-16a3-4b1a-a27f-f880f093ad8f/a5_evidence_agent_7ea20cf/`
+
+| Gate | 命令 | 结果 |
+|---|---|---|
+| A5-M1 | `R5_SOURCE_SHA=7ea20cf uv run --frozen python /tmp/r5-a5-agent-20261202/run_evidence.py`（自有 PG→API（离线 stub）→Next→Playwright） | **1 passed**（2.4s） |
+| A5-M2 | 同 harness phase 1（API 无 Agent 部署） | **1 passed**（3.1s） |
+| A5-M3 既有 A5 live | 同 harness phase 2（`r5.live.spec.ts`） | **7 passed**（15.1s） |
+| 纯测试 | `node --test frontend/v41-tests/*.test.mjs` | **105 passed / 0 failed** |
+| typecheck / build | `npm --prefix frontend run typecheck` / `run build` | 0 / 首跑 advisory exit 1、重试 0（`Compiled successfully`） |
+| V4 Web / B04 / contract / schema | `test:web` / `b04-offline` / `test:contract` / `check:read-schema` | **13 / 8 / 90 passed**、schema 0 |
+| 文档 | `uv run --frozen python -m scripts.check_docs` | 见下方本轮复跑 |
+
+- **A5-M1**：`status=complete`、`evidence_mode=offline_stub`、`tool_calls=2`、两域
+  `inventory/orders`、claims 2 条（引用=evidence_refs）、`model_calls=3`、`elapsed_ms=132`；
+  三视口 `scrollWidth=innerWidth`（1440/1280/390）；“进入草稿/确认（人工）”后草稿创建 200。
+- **A5-M2**：503 `MODEL_NOT_ENABLED`（无 `status` 字段）；横幅“模型未启用”，无结果卡；
+  首次失败后 800ms 内 POST 计数 1（无自动重试），手动重试后计数 2。
+- **已知缺口**：A4 context 未下发 `external_shop_key`，`shop_key` 为显式请求输入（样例预填），
+  服务端复核授权；如需自动映射应由后端另立任务（详见 A5_AGENT.md §2.1）。
+- **NOT_RUN**：N01 live（同 §3.1 原因）；真实模型 live（U-01 未配置）；Hosted/push/PR/生产。
+- **资源**：容器 `r5a5agent-20261202-pg` Exited(0)、卷保留；13100/18181/18182 关闭；临时凭据删除；
+  harness 副本在证据目录；未 push/PR/CI/模型调用。
