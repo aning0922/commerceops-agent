@@ -14,14 +14,23 @@ from decimal import Decimal
 from pathlib import Path
 
 from commerceops.adapters.commerce.mock import Fixture, MockCommerce
+from commerceops.application.commerce.readonly_inquiry_contracts import ReadResult
 from commerceops.application.commerce.readonly_inquiry_tools import MockReadFacade
 from commerceops.application.r5 import compute
 from commerceops.application.r5 import contracts as dto
-from commerceops.application.r5.agent.registry import ToolRegistry
+from commerceops.application.r5.agent.contracts import (
+    PROFIT_TOOL,
+    AgentCall,
+    AgentContext,
+    ProfitCall,
+    ProfitResult,
+)
+from commerceops.application.r5.agent.registry import ToolBinding, ToolRegistry
 from commerceops.application.r5.identity import IdentityIndex
 from commerceops.application.r5.ledger import preview_settlement
 from commerceops.application.r5.tools import (
     ProfitDataset,
+    ProfitTool,
     SyntheticProfitSource,
     default_registry,
     filter_allocation,
@@ -37,6 +46,18 @@ MAPPING = dto.SettlementColumnMapping(
     quantity="quantity",
 )
 SETTLEMENT_NAME = re.compile(r"^(?P<shop>[a-z0-9][a-z0-9-]{0,31})-(?P<period>\d{4}-\d{2})\.csv$")
+# 窗口 6/批 7 已验的跨源别名：模型按上下文使用 commerce 夹具 SKU，R5 利润数据用 R5 键。
+COMMERCE_PROFIT_SKU_MAP: dict[str, str] = {
+    "sku/shop-a/100/p": "shop-a/sku-a1",
+    "sku/shop-a/101/p": "shop-a/sku-a2",
+}
+SHOP_A_COMPLETE_COST = dto.CostRecord(
+    sku_key="shop-a/sku-a3",
+    unit_cost="100",
+    currency="TWD",
+    basis="imported_synthetic",
+    source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest="b" * 64, row=2),
+)
 
 
 def load_commerce_fixture(directory: Path, case: str = "baseline") -> Fixture:
@@ -216,8 +237,89 @@ def load_profit_source(
     )
 
 
+def complete_profit_source(source: SyntheticProfitSource) -> SyntheticProfitSource:
+    """与 G5 批 7 同语义：shop-a 补齐 sku-a3 成本，保留全店头程分摊不变。"""
+
+    base = source.dataset
+    if base.shop_key != "shop-a":
+        return source
+    return SyntheticProfitSource(
+        ProfitDataset(
+            shop_key=base.shop_key,
+            shop_id=base.shop_id,
+            currency=base.currency,
+            timezone=base.timezone,
+            binding=base.binding,
+            observed_at=base.observed_at,
+            lines=base.lines,
+            costs=base.costs + (SHOP_A_COMPLETE_COST,),
+            allocations=base.allocations,
+            labels=base.labels,
+        )
+    )
+
+
+def load_complete_profit_source(
+    golden: Path,
+    shop_key: str,
+    *,
+    timezone: str,
+    observed_at: datetime,
+) -> SyntheticProfitSource | None:
+    base = load_profit_source(golden, shop_key, timezone=timezone, observed_at=observed_at)
+    return None if base is None else complete_profit_source(base)
+
+
+class AliasProfitPort:
+    """模型可见 commerce SKU ↔ R5 利润 SKU 别名（窗口 6/批 7 语义）。"""
+
+    def __init__(self, source: SyntheticProfitSource) -> None:
+        self._tool = ProfitTool(source)
+
+    async def read(
+        self,
+        context: AgentContext,
+        call: AgentCall,
+        *,
+        deadline: float,
+        rows_remaining: int,
+    ) -> ReadResult | ProfitResult:
+        if not isinstance(call, ProfitCall):
+            raise ValueError("UNSUPPORTED_TOOL")
+        canonical = tuple(COMMERCE_PROFIT_SKU_MAP.get(sku, sku) for sku in call.args.skus)
+        forwarded = call.model_copy(
+            update={"args": call.args.model_copy(update={"skus": canonical})}
+        )
+        result = await self._tool.read(
+            context, forwarded, deadline=deadline, rows_remaining=rows_remaining
+        )
+        if not isinstance(result, ProfitResult) or not result.complete:
+            return result
+        requested = tuple(sorted(set(call.args.skus)))
+        labels = {
+            sku: result.sku_labels[COMMERCE_PROFIT_SKU_MAP.get(sku, sku)]
+            for sku in requested
+            if COMMERCE_PROFIT_SKU_MAP.get(sku, sku) in result.sku_labels
+        }
+        return result.model_copy(update={"sku_keys": requested, "sku_labels": labels})
+
+
 def build_registry(fixture: Fixture, source: SyntheticProfitSource) -> ToolRegistry:
     return default_registry(MockReadFacade(MockCommerce(fixture)), source)
+
+
+def build_runtime_registry(fixture: Fixture, source: SyntheticProfitSource) -> ToolRegistry:
+    """默认注册表 + 利润工具接别名端口；其余工具原样复用。"""
+
+    base = build_registry(fixture, source)
+    registry = ToolRegistry()
+    for name in base.names():
+        binding = base.get(name)
+        if binding is None:
+            continue
+        port = AliasProfitPort(source) if name == PROFIT_TOOL else binding.port
+        registry.register(ToolBinding(spec=binding.spec, port=port))
+    return registry
 
 
 def fixture_skus(fixture: Fixture) -> tuple[str, ...]:
@@ -227,9 +329,14 @@ def fixture_skus(fixture: Fixture) -> tuple[str, ...]:
 
 
 __all__ = [
+    "AliasProfitPort",
     "build_registry",
+    "build_runtime_registry",
+    "COMMERCE_PROFIT_SKU_MAP",
+    "complete_profit_source",
     "fixture_skus",
     "golden_binding",
+    "load_complete_profit_source",
     "load_commerce_fixture",
     "load_profit_source",
     "settlement_file",

@@ -29,11 +29,11 @@ from commerceops.adapters.model_explanation.tool_ledger import (
     preflight,
 )
 from commerceops.application.r5.agent.assembly import (
-    build_registry,
+    build_runtime_registry,
     fixture_skus,
     golden_binding,
     load_commerce_fixture,
-    load_profit_source,
+    load_complete_profit_source,
 )
 from commerceops.application.r5.agent.contracts import (
     AgentCall,
@@ -131,7 +131,7 @@ class R5AgentRuntime:
             if self._registry is not None:
                 return
             fixture = load_commerce_fixture(fixtures, self.config.fixture_case)
-            source = load_profit_source(
+            source = load_complete_profit_source(
                 golden,
                 fixture.source.shop_id,
                 timezone=fixture.source.timezone,
@@ -140,7 +140,7 @@ class R5AgentRuntime:
             if source is None:
                 raise AgentUnavailable
             self._fixture = fixture
-            self._registry = build_registry(fixture, source)
+            self._registry = build_runtime_registry(fixture, source)
             self._binding = golden_binding(golden)
 
     def fixture(self) -> Fixture:
