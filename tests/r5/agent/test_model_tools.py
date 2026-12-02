@@ -187,6 +187,7 @@ def test_system_prompt_states_contract_bounds() -> None:
     assert "`fact` claim 必须恰好 1 个 ref" in SYSTEM_PROMPT
     assert "`compare` claim 必须恰好 2 个 refs（同一 SKU 与指标、两个不同期间）" in SYSTEM_PROMPT
     assert "写成多条 `fact` claim（每条 1 个 ref）" in SYSTEM_PROMPT
+    assert "每条 claim 的 refs 最多 2 条" not in SYSTEM_PROMPT
     assert "所有 claim 的 refs 并集必须等于 evidence_refs" in SYSTEM_PROMPT
     from commerceops.adapters.model_explanation.tool_ledger import TOOLS_PROMPT_VERSION
 
