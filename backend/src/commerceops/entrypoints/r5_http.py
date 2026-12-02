@@ -6,7 +6,8 @@ existing principal/role/shop grants. No business write in this module.
 
 import json
 from collections.abc import Callable
-from typing import Any, cast
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 import psycopg
@@ -16,17 +17,25 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
 from commerceops.application.r5 import actions as dto
+from commerceops.application.r5.agent.contracts import AgentResult
+from commerceops.application.r5.agent.http_contracts import AgentTurnRequest, AgentTurnResponse
+from commerceops.application.r5.agent.loop import run_turn
 from commerceops.application.replenishment.contracts import WebActor, WebFailure
 from commerceops.application.v4_demo.contracts import Contract
 from commerceops.infrastructure.database import connect
 from commerceops.infrastructure.r5_actions import R5ActionsStore
+from commerceops.infrastructure.r5_agent_runtime import AgentUnavailable, ModelNotEnabled
 from commerceops.infrastructure.replenishment_repository import has_capability
 from commerceops.infrastructure.web_config import WebConfig
 from commerceops.infrastructure.web_sessions import (
     SessionStore,
     json_native,
     now,
+    role_scope,
 )
+
+if TYPE_CHECKING:
+    from commerceops.infrastructure.r5_agent_runtime import R5AgentRuntime
 
 COOKIE = "commerceops_session"
 PREFIX = "/api/v5/"
@@ -38,6 +47,7 @@ SAFE_MESSAGES = {
     "CSRF_INVALID": "请求校验失败，请刷新",
     "RESOURCE_NOT_FOUND": "无法访问该资源",
     "SERVICE_UNAVAILABLE": "服务暂不可用，请核实原请求",
+    "MODEL_NOT_ENABLED": "模型端口未启用，请核实配置",
 }
 STATUS = {
     "SESSION_INVALID": 401,
@@ -55,6 +65,7 @@ STATUS = {
     "OPEN_ITEM_CONFLICT": 409,
     "INVALID_REQUEST": 422,
     "SERVICE_UNAVAILABLE": 503,
+    "MODEL_NOT_ENABLED": 503,
 }
 ROLES = ("operator", "approver")
 
@@ -184,7 +195,85 @@ def _rejected(fn: Callable[[], JSONResponse]) -> JSONResponse:
         return failure("SERVICE_UNAVAILABLE")
 
 
-def _router(config: WebConfig, store: R5ActionsStore) -> APIRouter:
+def _agent_ok(body: AgentTurnResponse) -> JSONResponse:
+    return JSONResponse(json_native(body.model_dump(mode="json")), headers=HEADERS)
+
+
+def _agent_shop(
+    config: WebConfig, actor: WebActor, shop_key: str
+) -> tuple[dict[str, Any], datetime]:
+    """解析请求店铺并复核当前角色；不存在 404，存在但无授权 403。"""
+
+    with connect(config.database) as db:
+        row = db.execute(
+            """SELECT id,adapter_kind,external_shop_key,timezone,currency,environment
+            FROM business.shops WHERE organization_id=%s AND external_shop_key=%s
+            AND adapter_kind='mock'""",
+            (actor.organization_id, shop_key),
+        ).fetchone()
+        if row is None:
+            raise dto.ActionRejected("RESOURCE_NOT_FOUND")
+        if not any(role_scope(db, actor, row["id"], role) for role in ("operator", "approver")):
+            raise dto.ActionRejected("ACCESS_DENIED")
+        return row, now(db)
+
+
+async def _agent_turn(
+    config: WebConfig,
+    runtime: "R5AgentRuntime",
+    actor: WebActor,
+    command: AgentTurnRequest,
+) -> JSONResponse:
+    try:
+        row, stamp = await run_in_threadpool(_agent_shop, config, actor, command.shop_key)
+    except dto.ActionRejected as error:
+        return failure(error.code)
+    except (psycopg.Error, OSError, ValueError):
+        return failure("SERVICE_UNAVAILABLE")
+    try:
+        fixture = runtime.fixture()
+    except AgentUnavailable:
+        return failure("SERVICE_UNAVAILABLE")
+    except (OSError, ValueError):
+        return failure("SERVICE_UNAVAILABLE")
+    # 合成夹具与业务店铺必须同源同币种同时区；不一致时 fail-closed。
+    if (
+        row["adapter_kind"] != "mock"
+        or row["environment"] not in ("mock", "test")
+        or row["external_shop_key"] != fixture.source.shop_id
+        or row["currency"] != fixture.source.currency
+        or row["timezone"] != fixture.source.timezone
+    ):
+        return failure("SERVICE_UNAVAILABLE")
+    try:
+        context = runtime.context(actor, command)
+        registry = runtime.registry()
+        chooser = runtime.chooser(context, registry)
+    except ModelNotEnabled:
+        return failure("MODEL_NOT_ENABLED")
+    except AgentUnavailable:
+        return failure("SERVICE_UNAVAILABLE")
+    except (OSError, ValueError):
+        return failure("SERVICE_UNAVAILABLE")
+    identity = runtime.identity(config.database, actor, row["id"])
+    try:
+        outcome = await run_turn(context, chooser, identity, registry, run_id=uuid4())
+        body = AgentTurnResponse.from_result(
+            AgentResult.from_agent_outcome(outcome),
+            server_time=stamp,
+            trace_id=uuid4(),
+        )
+    except Exception:
+        # 引擎已把常规失败收敛为 status；此处只处理装配/校验异常。
+        return failure("SERVICE_UNAVAILABLE")
+    return _agent_ok(body)
+
+
+def _router(
+    config: WebConfig,
+    store: R5ActionsStore,
+    agent: "R5AgentRuntime | None",
+) -> APIRouter:
     router = APIRouter(prefix="/api/v5/r5")
 
     def actor(request: Request) -> WebActor:
@@ -193,6 +282,16 @@ def _router(config: WebConfig, store: R5ActionsStore) -> APIRouter:
     @router.get("/actions/context")
     def context(request: Request) -> JSONResponse:
         return _context(config, actor(request))
+
+    @router.post("/agent/turns")
+    async def agent_turn(request: Request) -> JSONResponse:
+        try:
+            command = await _command(request, AgentTurnRequest)
+        except dto.ActionRejected as error:
+            return failure(error.code)
+        if agent is None or not agent.enabled:
+            return failure("MODEL_NOT_ENABLED")
+        return await _agent_turn(config, agent, actor(request), command)
 
     @router.post("/actions/drafts")
     async def create_draft(request: Request) -> JSONResponse:
@@ -298,6 +397,12 @@ def _boundary(config: WebConfig, sessions: SessionStore) -> Callable[..., Any]:
     return guarded
 
 
-def install_r5(app: FastAPI, config: WebConfig, store: R5ActionsStore | None = None) -> None:
-    app.include_router(_router(config, store or R5ActionsStore(config.database)))
+def install_r5(
+    app: FastAPI,
+    config: WebConfig,
+    store: R5ActionsStore | None = None,
+    *,
+    agent: "R5AgentRuntime | None" = None,
+) -> None:
+    app.include_router(_router(config, store or R5ActionsStore(config.database), agent))
     app.middleware("http")(_boundary(config, SessionStore(config)))

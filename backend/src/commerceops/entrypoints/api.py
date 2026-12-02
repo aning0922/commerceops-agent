@@ -16,6 +16,8 @@ from commerceops.infrastructure.daily_sources import DailyDeployment
 from commerceops.infrastructure.inventory_repository import InventoryReadStore
 from commerceops.infrastructure.knowledge_copy_config import CopyDeployment, load_copy_deployment
 from commerceops.infrastructure.knowledge_copy_draft_store import CopyStore
+from commerceops.infrastructure.r5_agent_config import R5AgentConfig, R5AgentDeployment
+from commerceops.infrastructure.r5_agent_runtime import R5AgentRuntime
 from commerceops.infrastructure.readonly_inquiry_config import InquiryDeployment
 from commerceops.infrastructure.readonly_inquiry_store import InquiryConfig, InquiryStore
 from commerceops.infrastructure.replenishment_repository import ReplenishmentStore
@@ -41,6 +43,7 @@ def create_app(
     copy_deployment: CopyDeployment | None = None,
     v4_demo_config: DemoConfig | None = None,
     r5_actions_enabled: bool = False,
+    r5_agent_config: R5AgentConfig | None = None,
 ) -> FastAPI:
     if inquiry_config is not None and (web_config is None or replenishment_store is None):
         raise ValueError("inquiry requires explicit Web session configuration")
@@ -130,7 +133,11 @@ def create_app(
     if r5_actions_enabled and web_config is not None:
         from commerceops.entrypoints.r5_http import install_r5
 
-        install_r5(app, web_config)
+        install_r5(
+            app,
+            web_config,
+            agent=R5AgentRuntime(r5_agent_config) if r5_agent_config is not None else None,
+        )
     # 所有请求校验错误均由固定400处理，移除FastAPI默认422文档。
     schema = app.openapi()
     if daily_enabled:
@@ -176,6 +183,16 @@ def main() -> None:
     copy_enabled = os.environ.get("COMMERCEOPS_M3_COPY_ENABLED", "false")
     if copy_enabled not in ("true", "false") or (copy_enabled == "true" and not config_path):
         raise SystemExit("copy requires explicit enabled and Web configuration")
+    r5_actions_enabled = os.environ.get("COMMERCEOPS_R5_ACTIONS_ENABLED") == "true"
+    agent_path = os.environ.get("COMMERCEOPS_R5_AGENT_CONFIG_FILE")
+    try:
+        r5_agent_config = (
+            R5AgentDeployment.load(Path(agent_path)).runtime()
+            if r5_actions_enabled and agent_path
+            else None
+        )
+    except ValueError:
+        raise SystemExit("R5 Agent 配置无效，请核对本阶段私有配置") from None
     app = create_app()
     if config_path:
         try:
@@ -202,7 +219,8 @@ def main() -> None:
                     enabled=copy_enabled == "true",
                     expected_sha256=os.environ.get("COMMERCEOPS_M3_COPY_CONFIG_SHA256"),
                 ),
-                r5_actions_enabled=os.environ.get("COMMERCEOPS_R5_ACTIONS_ENABLED") == "true",
+                r5_actions_enabled=r5_actions_enabled,
+                r5_agent_config=r5_agent_config,
             )
         except (ValueError, OSError):
             raise SystemExit("P3配置无效，请核对本阶段私有配置") from None
