@@ -436,8 +436,10 @@ def restore(demo: DemoPG, target: Subject, *, unknown: bool) -> None:
     with connect(demo.owner) as db:
         bounded(db)
         require_owner(db)
-        assert db.execute("SELECT version_num FROM business.alembic_version").fetchone() == dict(
-            version_num="0025_v41_catalog_operations"
+        assert db.execute("SELECT version_num FROM business.alembic_version").fetchone() in (
+            dict(version_num="0025_v41_catalog_operations"),
+            dict(version_num="0026_r5_ledger"),
+            dict(version_num="0027_r5_actions"),
         )
         assert db.execute("SHOW session_replication_role").fetchone() == dict(
             session_replication_role="origin"
