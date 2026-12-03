@@ -122,7 +122,7 @@ def test_prompt_version_survives_early_and_provider_errors(
     if scenario.startswith("counter_"):
         kwargs["token_counter"] = FaultCounter()
     if scenario == "input_budget":
-        kwargs["token_counter"] = Counter(8001)
+        kwargs["token_counter"] = Counter(15361)
     if scenario == "unknown_cost":
         kwargs["pricing"] = None
     if scenario in {"counter_timeout", "admission_timeout"}:

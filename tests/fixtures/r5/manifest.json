@@ -1,0 +1,13 @@
+{
+  "bundle_sha256": "4f3b0efd9838bd58788ef384df021d172483dd3166b6b0f493d4153f493e4312",
+  "files": {
+    "costs/purchase-costs.csv": "6bd1c6d48198eace0706bedcb1a702b816b856ad0d2948b6cec1eb840b95cf94",
+    "listings.csv": "767996e61692c9af4fc418d434da8b39c531e2071b7c5a3afa87ef3c2cbf2a5d",
+    "settlement/shop-a-2026-10.csv": "d1bc5d3db73ca4624592befe3cb959cda68fd3107bde511bf23d089ee8e49b90",
+    "settlement/shop-a-cross-shop.csv": "ff54b9c413a82b7fc0c42ce82e613dc4435f58edcd794ee8e076405113e3db7d",
+    "settlement/shop-b-2026-10.csv": "30f771bd993afc2f0360eeca2e43fd5a7f0150d4ca8c6c29227ad6722a482477",
+    "shipments/shipments-2026-10.csv": "99d286f08b521a075388ec70b9bf06bb895e360e6f9da05509071bba61534401"
+  },
+  "generator_version": "r5-golden-1",
+  "seed": 51001
+}

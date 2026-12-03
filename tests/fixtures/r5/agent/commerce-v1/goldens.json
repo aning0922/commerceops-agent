@@ -1,0 +1,14 @@
+{
+ "dataset_version": "inventory-v1",
+ "schema_version": "commerce-v1",
+ "fixture_version": "inventory-v1",
+ "rule_version": "inventory-rule-v1",
+ "canonical_version": "canonical-facts-v1",
+ "now": "2026-11-01T10:00:00+08:00",
+ "source": {
+  "source_kind": "mock"
+ },
+ "expectations": {
+  "baseline": {}
+ }
+}

@@ -245,6 +245,24 @@ business.p6_daily_deliveries TO commerceops_app"""
             "GRANT SELECT,INSERT,UPDATE ON business.p4_sdk_calls,"
             "business.p4_im_deliveries TO commerceops_app"
         )
+        # R5 (0026/0027) grants are conditional because grant-runtime also runs at
+        # legacy revisions where these relations do not exist yet. Mirrors the
+        # migration-side grants exactly; no DELETE/TRUNCATE/DDL is granted.
+        connection.execute(r"""DO $$ BEGIN
+ IF to_regclass('business.r5_action_drafts') IS NOT NULL THEN
+  GRANT SELECT,INSERT ON business.r5_action_drafts,
+   business.r5_action_evidence,business.r5_action_confirmations TO commerceops_app;
+  GRANT UPDATE(status,approval_ref) ON business.r5_action_drafts TO commerceops_app;
+ END IF;
+ IF to_regprocedure('business.r5_demo_tenant(uuid)') IS NOT NULL THEN
+  GRANT EXECUTE ON FUNCTION business.r5_demo_tenant(uuid) TO commerceops_app;
+ END IF;
+ IF to_regclass('business.r5_import_jobs') IS NOT NULL THEN
+  GRANT SELECT,INSERT ON business.r5_import_jobs,business.r5_import_receipts,
+   business.r5_settlement_rows TO commerceops_app;
+  GRANT UPDATE(state,committed_at) ON business.r5_import_jobs TO commerceops_app;
+ END IF;
+END $$""")
 
 
 def grant_knowledge_copy_runtime(settings: DatabaseSettings) -> None:
