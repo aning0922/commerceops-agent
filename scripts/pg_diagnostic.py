@@ -123,7 +123,17 @@ def combined_groups(nodes: list[str]) -> dict[str, list[str]]:
         for node in existing
         if node.split("::", 1)[0] not in {*standalone_paths, *p5_paths, *m3_paths, *r5_paths}
     ]
-    groups = {"combined-existing": ordinary} if ordinary else {}
+    groups: dict[str, list[str]] = {}
+    if ordinary:
+        # Keep each command well inside the 300s cap; chunk the shared batch.
+        width = 60
+        if len(ordinary) <= width:
+            groups["combined-existing"] = ordinary
+        else:
+            for offset in range(0, len(ordinary), width):
+                groups[f"combined-existing-part-{offset // width + 1}"] = ordinary[
+                    offset : offset + width
+                ]
     for path in [*standalone_paths, *p5_paths, *m3_paths, *r5_paths]:
         label = "combined-existing-" + path.removeprefix("tests/").removesuffix(".py").replace(
             "/", "-"
