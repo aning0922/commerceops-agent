@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.offline
 
 ADDITIONAL_HISTORY_FIELD = "v4_additional_historical_findings"
-A5_SCAN_HISTORY_COMMIT = "31650aef49035308566bdc7405a317cdd4fc5f4c"
+A5_SCAN_HISTORY_COMMIT = "c190805a165fb3bc8f9df046222761d4d20fbb25"
 
 # Exact reviewed-history increment accepted by the A5 scan addendum (2026-11-28);
 # byte-for-byte the last four entries of scripts/scan_secrets.py APPROVED_TEST_HISTORY.

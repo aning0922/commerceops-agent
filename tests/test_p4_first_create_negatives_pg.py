@@ -554,7 +554,7 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                 with connect(owner) as db:
                     assert db.execute(
                         "SELECT version_num FROM business.alembic_version"
-                    ).fetchone() == {"version_num": "0025_v41_catalog_operations"}
+                    ).fetchone() == {"version_num": "0027_r5_actions"}
                 emit(
                     "c0_migration_preserved",
                     source_sha="d97c6ae8007eb5b69024e514210860f42359673d",
@@ -564,7 +564,7 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                     new_tables_empty=43,
                     original_all_bytes_equal=True,
                     first_create_head="0013_p4_first_create",
-                    current_head="0025_v41_catalog_operations",
+                    current_head="0027_r5_actions",
                     current_grants_verified=True,
                 )
             except BaseException as error:

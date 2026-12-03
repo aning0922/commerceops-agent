@@ -800,7 +800,7 @@ def test_0016_upgrade_preserves_original_rows_payload_and_unknown_attempt(
         assert all(current[key] == value for key, value in after.items())
         with connect(owner) as db:
             assert db.execute("SELECT version_num FROM business.alembic_version").fetchone() == {
-                "version_num": "0025_v41_catalog_operations"
+                "version_num": "0027_r5_actions"
             }
         with connect(app) as db:
             assert (

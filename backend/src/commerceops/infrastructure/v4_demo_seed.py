@@ -29,6 +29,8 @@ def require_owner(db: DB) -> None:
     if revision not in (
         {"version_num": "0024_v4_demo_foundation"},
         {"version_num": "0025_v41_catalog_operations"},
+        {"version_num": "0026_r5_ledger"},
+        {"version_num": "0027_r5_actions"},
     ):
         raise ValueError("V4_SCHEMA_REVISION")
     environment = db.execute("""SELECT current_setting('server_version') AS version,
@@ -141,7 +143,11 @@ def gc_tenant(db: DB, tenant_id: UUID) -> None:
     ).fetchone():
         raise ValueError("V4_GC_BUSINESS_DEPENDENCY")
     revision = db.execute("SELECT version_num FROM business.alembic_version").fetchone()
-    if revision == {"version_num": "0025_v41_catalog_operations"}:
+    if revision in (
+        {"version_num": "0025_v41_catalog_operations"},
+        {"version_num": "0026_r5_ledger"},
+        {"version_num": "0027_r5_actions"},
+    ):
         from commerceops.infrastructure.v41_runtime import gc_effects
 
         gc_effects(db, tenant_id)

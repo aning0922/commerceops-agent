@@ -306,9 +306,7 @@ def test_last_test_stages_cleanup_and_original_failures_with_fake_only(
             run("revision-check" if snapshots == 2 else "current-revision-check")
             return SimpleNamespace(
                 fetchone=lambda: {
-                    "version_num": (
-                        "0013_p4_first_create" if snapshots == 2 else "0025_v41_catalog_operations"
-                    )
+                    "version_num": ("0013_p4_first_create" if snapshots == 2 else "0027_r5_actions")
                 }
             )
 
