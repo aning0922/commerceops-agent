@@ -143,11 +143,7 @@ def gc_tenant(db: DB, tenant_id: UUID) -> None:
     ).fetchone():
         raise ValueError("V4_GC_BUSINESS_DEPENDENCY")
     revision = db.execute("SELECT version_num FROM business.alembic_version").fetchone()
-    if revision in (
-        {"version_num": "0025_v41_catalog_operations"},
-        {"version_num": "0026_r5_ledger"},
-        {"version_num": "0027_r5_actions"},
-    ):
+    if revision == {"version_num": "0025_v41_catalog_operations"}:
         from commerceops.infrastructure.v41_runtime import gc_effects
 
         gc_effects(db, tenant_id)
