@@ -349,10 +349,13 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                             ORDER BY schemaname,tablename""").fetchall()
                         result = {}
                         for row in names:
+                            # 0027 adds r5_* columns to existing M1 tables; compare the
+                            # original column values, not the additive extension.
                             rows = db.execute(
-                                sql.SQL("SELECT row_to_json(t)::text AS body FROM {} t").format(
-                                    sql.Identifier(row["schemaname"], row["tablename"])
-                                )
+                                sql.SQL(
+                                    "SELECT (to_jsonb(t) - 'r5_draft_id' - 'evidence_kind'"
+                                    " - 'r5_evidence_id')::text AS body FROM {} t"
+                                ).format(sql.Identifier(row["schemaname"], row["tablename"]))
                             ).fetchall()
                             encoded = "\n".join(sorted(r["body"] for r in rows)).encode()
                             result[row["schemaname"] + "." + row["tablename"]] = (
@@ -431,6 +434,12 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                     "business.v41_action_receipts",
                     "business.v41_action_events",
                     "business.v41_security_policy",
+                    "business.r5_action_confirmations",
+                    "business.r5_action_drafts",
+                    "business.r5_action_evidence",
+                    "business.r5_import_jobs",
+                    "business.r5_import_receipts",
+                    "business.r5_settlement_rows",
                 }
                 assert {key: current[key] for key in before} == before
                 assert current["business.p3_template_results"][0] == 0
@@ -462,6 +471,12 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                         "p6_copy_candidates",
                         "p6_copy_decisions",
                         "p6_copy_drafts",
+                        "r5_action_confirmations",
+                        "r5_action_drafts",
+                        "r5_action_evidence",
+                        "r5_import_jobs",
+                        "r5_import_receipts",
+                        "r5_settlement_rows",
                         "v4_demo_fixture_versions",
                         "v4_demo_tenants",
                         "v4_demo_shops",
@@ -554,7 +569,7 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                 with connect(owner) as db:
                     assert db.execute(
                         "SELECT version_num FROM business.alembic_version"
-                    ).fetchone() == {"version_num": "0025_v41_catalog_operations"}
+                    ).fetchone() == {"version_num": "0027_r5_actions"}
                 emit(
                     "c0_migration_preserved",
                     source_sha="d97c6ae8007eb5b69024e514210860f42359673d",
@@ -564,7 +579,7 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                     new_tables_empty=43,
                     original_all_bytes_equal=True,
                     first_create_head="0013_p4_first_create",
-                    current_head="0025_v41_catalog_operations",
+                    current_head="0027_r5_actions",
                     current_grants_verified=True,
                 )
             except BaseException as error:

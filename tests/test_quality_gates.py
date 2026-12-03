@@ -577,7 +577,7 @@ def test_public_test_declaration_in_another_commit_is_not_approved(repository: P
     assert '"rule": "generic-api-key"' in result.stdout
 
 
-@pytest.mark.parametrize("index", range(3, 20))
+@pytest.mark.parametrize("index", range(3, 24))
 def test_harness_history_approval_is_bound_to_committed_lines(index: int) -> None:
     row = secret_scan.APPROVED_TEST_HISTORY[index]
     # A full-history clone may legitimately omit another local branch. Such an
@@ -647,7 +647,7 @@ def test_approved_actual_history_findings_are_exact_and_git_only(tmp_path: Path)
         *v4_additional_history_findings(),
         *v4_preflight_history_findings(),
     )
-    assert len(secret_scan.APPROVED_TEST_HISTORY) == 20
+    assert len(secret_scan.APPROVED_TEST_HISTORY) == 24
     assert len(v4_history_findings()) == 13
     assert len(v4_additional_history_findings()) == 11
     old_metadata = json.loads(

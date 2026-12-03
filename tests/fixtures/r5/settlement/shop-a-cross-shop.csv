@@ -1,0 +1,2 @@
+transaction_id,sku,fee_code,quantity,amount,currency,occurred_at
+TXN-C-001,SKU-X,sale,2,300,TWD,2026-10-08T02:00:00Z

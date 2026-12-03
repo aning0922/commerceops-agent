@@ -107,6 +107,9 @@ def combined_groups(nodes: list[str]) -> dict[str, list[str]]:
     # V40/V41 already run separately. Both post-main attempts of 42806020298
     # hit 300s in the legacy batch, so also isolate the complete P204 module.
     # Preserve module/inner-node collection order, coverage, and command deadlines.
+    # R5 adds its own integration modules; keep each on its own 300s command so the
+    # shared ordinary batch stays within the original cap.
+    r5_paths = sorted({node.split("::", 1)[0] for node in existing if node.startswith("tests/r5/")})
     standalone_modules = (*v4_modules, "tests/test_p204_pg.py")
     standalone_paths = list(
         dict.fromkeys(
@@ -118,10 +121,29 @@ def combined_groups(nodes: list[str]) -> dict[str, list[str]]:
     ordinary = [
         node
         for node in existing
-        if node.split("::", 1)[0] not in {*standalone_paths, *p5_paths, *m3_paths}
+        if node.split("::", 1)[0] not in {*standalone_paths, *p5_paths, *m3_paths, *r5_paths}
     ]
-    groups = {"combined-existing": ordinary} if ordinary else {}
-    for path in [*standalone_paths, *p5_paths, *m3_paths]:
+    groups: dict[str, list[str]] = {}
+    if ordinary:
+        # Commands take file paths, so pack whole modules; never split a module.
+        width = 60
+        if len(ordinary) <= width:
+            groups["combined-existing"] = ordinary
+        else:
+            modules: dict[str, list[str]] = {}
+            for node in ordinary:
+                modules.setdefault(node.split("::", 1)[0], []).append(node)
+            part_number = 1
+            current: list[str] = []
+            for nodes in modules.values():
+                if current and len(current) + len(nodes) > width:
+                    groups[f"combined-existing-part-{part_number}"] = current
+                    part_number += 1
+                    current = []
+                current.extend(nodes)
+            if current:
+                groups[f"combined-existing-part-{part_number}"] = current
+    for path in [*standalone_paths, *p5_paths, *m3_paths, *r5_paths]:
         label = "combined-existing-" + path.removeprefix("tests/").removesuffix(".py").replace(
             "/", "-"
         )

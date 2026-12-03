@@ -1,0 +1,102 @@
+{
+ "dataset_version": "inventory-v1",
+ "schema_version": "commerce-v1",
+ "fixture_version": "inventory-v1",
+ "rule_version": "inventory-rule-v1",
+ "canonical_version": "canonical-facts-v1",
+ "now": "2026-11-01T10:00:00+08:00",
+ "seed": "not_used",
+ "cases": {
+  "baseline": {
+   "shop_id": "shop-a",
+   "timezone": "Asia/Taipei",
+   "currency": "CNY",
+   "products": [
+    {
+     "shop_id": "shop-a",
+     "product_id": "100",
+     "variant_id": null,
+     "sku_key": "sku/shop-a/100/p",
+     "sku_label": "SKU-A1",
+     "title": "A1 帆布托特包",
+     "active": true,
+     "stock_pool_key": "pool/shop-a/100"
+    },
+    {
+     "shop_id": "shop-a",
+     "product_id": "101",
+     "variant_id": null,
+     "sku_key": "sku/shop-a/101/p",
+     "sku_label": "SKU-A2",
+     "title": "A2 保溫瓶",
+     "active": true,
+     "stock_pool_key": "pool/shop-a/101"
+    }
+   ],
+   "orders": [
+    {
+     "order_id": "o-100",
+     "line_id": "line-1",
+     "sku_key": "sku/shop-a/100/p",
+     "status": "completed",
+     "created_at": "2026-10-30T12:00:00+08:00",
+     "paid_at": "2026-10-30T12:01:00+08:00",
+     "completed_at": null,
+     "quantity": 4,
+     "net_amount": "400.00",
+     "tax_amount": "0.00",
+     "currency": "CNY"
+    },
+    {
+     "order_id": "o-101",
+     "line_id": "line-1",
+     "sku_key": "sku/shop-a/101/p",
+     "status": "completed",
+     "created_at": "2026-10-31T09:00:00+08:00",
+     "paid_at": "2026-10-31T09:02:00+08:00",
+     "completed_at": null,
+     "quantity": 2,
+     "net_amount": "200.00",
+     "tax_amount": "0.00",
+     "currency": "CNY"
+    }
+   ],
+   "refunds": [],
+   "inventories": [
+    {
+     "sku_key": "sku/shop-a/100/p",
+     "stock_pool_key": "pool/shop-a/100",
+     "manage_stock": true,
+     "available_stock": 12,
+     "stock_reason": null,
+     "stock_status": "instock",
+     "backorders": "no",
+     "stock_semantics": "adapter_available_already_adjusted",
+     "observed_at": "2026-11-01T10:00:00+08:00",
+     "source_version": "synthetic-r5-agent-1",
+     "inbound_units": 5,
+     "inbound_reason": null,
+     "inbound_quality": "reliable",
+     "pool_allocation": "exact"
+    },
+    {
+     "sku_key": "sku/shop-a/101/p",
+     "stock_pool_key": "pool/shop-a/101",
+     "manage_stock": true,
+     "available_stock": 3,
+     "stock_reason": null,
+     "stock_status": "instock",
+     "backorders": "no",
+     "stock_semantics": "adapter_available_already_adjusted",
+     "observed_at": "2026-11-01T10:00:00+08:00",
+     "source_version": "synthetic-r5-agent-1",
+     "inbound_units": 0,
+     "inbound_reason": null,
+     "inbound_quality": "reliable",
+     "pool_allocation": "exact"
+    }
+   ],
+   "open_items": []
+  }
+ }
+}

@@ -339,6 +339,61 @@ APPROVED_TEST_HISTORY: tuple[dict[str, Any], ...] = (
         ),
         "match_sha256": "617581412b474fb36e60639d980eddc44cbfa5a220bf98433eac96cd8e59f7e4",
     },
+    {
+        "rule": "generic-api-key",
+        "path": "frontend/app/r5/[[...path]]/page.tsx",
+        "source_commit": "6a4f90fcedab1c34a68f15ccfb692096b01d291e",
+        "declaration_line": 13,
+        "reported_line": 14,
+        "declaration_sha256": "984e6f25be2c5f1f715f466482c4a539fc8bdd6783feedc865d8e01a39be1434",
+        "reported_line_sha256": "57871a607698574328e6a04685642aaf272f467128d1b6a30c56041502d876d1",
+        "fingerprint": (
+            "6a4f90fcedab1c34a68f15ccfb692096b01d291e:"
+            "frontend/app/r5/[[...path]]/page.tsx:generic-api-key:14"
+        ),
+        "match_sha256": "732ad385eba53c36d55fb5281f23b1febba669423d30c1a913c8f1b1dade50f3",
+    },
+    {
+        "rule": "generic-api-key",
+        "path": "frontend/lib/r5-state.ts",
+        "source_commit": "fea90c993acbdf9513ed643e937b685fb169b787",
+        "declaration_line": 42,
+        "reported_line": 43,
+        "declaration_sha256": "6126ee62917cb4dcde79afaee27cbbdb49b7e97f10360b54bc33bb4cdc21f49e",
+        "reported_line_sha256": "6fe0a137a94f2b16b416d02ff5a7075259be932a03162fad793d790120f62710",
+        "fingerprint": (
+            "fea90c993acbdf9513ed643e937b685fb169b787:frontend/lib/r5-state.ts:generic-api-key:43"
+        ),
+        "match_sha256": "b0313e9f06c3b3561afd3a6d5c9ed498817d4774c04db7bf2c99f0fa46ca0c09",
+    },
+    {
+        "rule": "generic-api-key",
+        "path": "frontend/v41-tests/r5-session.test.mjs",
+        "source_commit": "fea90c993acbdf9513ed643e937b685fb169b787",
+        "declaration_line": 12,
+        "reported_line": 14,
+        "declaration_sha256": "c8027283e511664618aa03725afc6b32f1af7a0a5d25b044b52965a8aca71085",
+        "reported_line_sha256": "a8d077ea51212ec91af3618641e078c7c0bb5f2ea408f4ab905d15f0df176ee9",
+        "fingerprint": (
+            "fea90c993acbdf9513ed643e937b685fb169b787:"
+            "frontend/v41-tests/r5-session.test.mjs:generic-api-key:14"
+        ),
+        "match_sha256": "dd5d94c5d0130a64161160688a8165448905d8e2b55ef432f8c1f50f7332dbf9",
+    },
+    {
+        "rule": "generic-api-key",
+        "path": "frontend/v41-tests/r5-session.test.mjs",
+        "source_commit": "fea90c993acbdf9513ed643e937b685fb169b787",
+        "declaration_line": 41,
+        "reported_line": 43,
+        "declaration_sha256": "7a6ca01a71857d67e9f1768cac2636ea83b4e82387b21fa6a93debe16375afea",
+        "reported_line_sha256": "ec67e56b54441ab16f3b906b1c1f8f8f67c9ce89db89ce7e4054a2b765e1b979",
+        "fingerprint": (
+            "fea90c993acbdf9513ed643e937b685fb169b787:"
+            "frontend/v41-tests/r5-session.test.mjs:generic-api-key:43"
+        ),
+        "match_sha256": "dd5d94c5d0130a64161160688a8165448905d8e2b55ef432f8c1f50f7332dbf9",
+    },
 )
 
 

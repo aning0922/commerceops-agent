@@ -1,0 +1,21 @@
+{
+ "dataset_version": "inventory-v1",
+ "schema_version": "commerce-v1",
+ "fixture_version": "inventory-v1",
+ "rule_version": "inventory-rule-v1",
+ "canonical_version": "canonical-facts-v1",
+ "now": "2026-11-01T10:00:00+08:00",
+ "default_timezone": "Asia/Taipei",
+ "default_currency": "CNY",
+ "seed": "not_used",
+ "source_mode": "mock",
+ "model_mode": "not_used",
+ "approval_mode": "not_used",
+ "scope": [
+  "baseline"
+ ],
+ "files": {
+  "datasets.json": "84d84e7325d228d8efcdde0d5ef96332c0e5f78f6b72cab81afe9ec4a2016afd",
+  "goldens.json": "e046c9bdbbe1198e379c9e05aa23912cbc1ac7f3309c8fab962663a3c598202e"
+ }
+}

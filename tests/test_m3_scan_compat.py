@@ -193,7 +193,7 @@ def test_m3_sources_are_pinned_and_missing_source_fails_closed(tmp_path: Path) -
     assert len(M3_HISTORY_PUBLIC_EXCEPTIONS) == 2
     assert len(M3_SPAN_PUBLIC_EXCEPTIONS) == 1
     assert len(pinned_rows()) == 28
-    assert len(scanner.APPROVED_TEST_HISTORY) == 20
+    assert len(scanner.APPROVED_TEST_HISTORY) == 24
     for _, _, _, row, digest, _ in pinned_rows():
         assert hashlib.sha256(row.encode()).hexdigest() == digest
     git(tmp_path, "init", "-b", "main")
