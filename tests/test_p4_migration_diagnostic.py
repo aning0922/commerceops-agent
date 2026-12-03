@@ -208,9 +208,15 @@ def test_last_test_stages_cleanup_and_original_failures_with_fake_only(
                         {"schemaname": "business", "tablename": "v41_action_receipts"},
                         {"schemaname": "business", "tablename": "v41_action_events"},
                         {"schemaname": "business", "tablename": "v41_security_policy"},
+                        {"schemaname": "business", "tablename": "r5_action_confirmations"},
+                        {"schemaname": "business", "tablename": "r5_action_drafts"},
+                        {"schemaname": "business", "tablename": "r5_action_evidence"},
+                        {"schemaname": "business", "tablename": "r5_import_jobs"},
+                        {"schemaname": "business", "tablename": "r5_import_receipts"},
+                        {"schemaname": "business", "tablename": "r5_settlement_rows"},
                     ]
                 return SimpleNamespace(fetchall=lambda: names)
-            if "row_to_json" in text:
+            if "row_to_json" in text or "to_jsonb" in text:
                 if any(
                     name in text
                     for name in (
@@ -257,6 +263,12 @@ def test_last_test_stages_cleanup_and_original_failures_with_fake_only(
                         "v41_action_receipts",
                         "v41_action_events",
                         "v41_security_policy",
+                        "r5_action_confirmations",
+                        "r5_action_drafts",
+                        "r5_action_evidence",
+                        "r5_import_jobs",
+                        "r5_import_receipts",
+                        "r5_settlement_rows",
                     )
                 ):
                     return SimpleNamespace(fetchall=lambda: [])
