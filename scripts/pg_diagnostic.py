@@ -133,16 +133,16 @@ def combined_groups(nodes: list[str]) -> dict[str, list[str]]:
             modules: dict[str, list[str]] = {}
             for node in ordinary:
                 modules.setdefault(node.split("::", 1)[0], []).append(node)
-            part = 1
+            part_number = 1
             current: list[str] = []
             for nodes in modules.values():
                 if current and len(current) + len(nodes) > width:
-                    groups[f"combined-existing-part-{part}"] = current
-                    part += 1
+                    groups[f"combined-existing-part-{part_number}"] = current
+                    part_number += 1
                     current = []
                 current.extend(nodes)
             if current:
-                groups[f"combined-existing-part-{part}"] = current
+                groups[f"combined-existing-part-{part_number}"] = current
     for path in [*standalone_paths, *p5_paths, *m3_paths, *r5_paths]:
         label = "combined-existing-" + path.removeprefix("tests/").removesuffix(".py").replace(
             "/", "-"
