@@ -25,6 +25,68 @@ ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.offline
 
 ADDITIONAL_HISTORY_FIELD = "v4_additional_historical_findings"
+A5_SCAN_HISTORY_COMMIT = "31650aef49035308566bdc7405a317cdd4fc5f4c"
+
+# Exact reviewed-history increment accepted by the A5 scan addendum (2026-11-28);
+# byte-for-byte the last four entries of scripts/scan_secrets.py APPROVED_TEST_HISTORY.
+APPROVED_A5_SCAN_HISTORY: list[dict[str, object]] = [
+    {
+        "rule": "generic-api-key",
+        "path": "frontend/app/r5/[[...path]]/page.tsx",
+        "source_commit": "6a4f90fcedab1c34a68f15ccfb692096b01d291e",
+        "declaration_line": 13,
+        "reported_line": 14,
+        "declaration_sha256": "984e6f25be2c5f1f715f466482c4a539fc8bdd6783feedc865d8e01a39be1434",
+        "reported_line_sha256": "57871a607698574328e6a04685642aaf272f467128d1b6a30c56041502d876d1",
+        "fingerprint": (
+            "6a4f90fcedab1c34a68f15ccfb692096b01d291e:"
+            "frontend/app/r5/[[...path]]/page.tsx:generic-api-key:14"
+        ),
+        "match_sha256": "732ad385eba53c36d55fb5281f23b1febba669423d30c1a913c8f1b1dade50f3",
+    },
+    {
+        "rule": "generic-api-key",
+        "path": "frontend/lib/r5-state.ts",
+        "source_commit": "fea90c993acbdf9513ed643e937b685fb169b787",
+        "declaration_line": 42,
+        "reported_line": 43,
+        "declaration_sha256": "6126ee62917cb4dcde79afaee27cbbdb49b7e97f10360b54bc33bb4cdc21f49e",
+        "reported_line_sha256": "6fe0a137a94f2b16b416d02ff5a7075259be932a03162fad793d790120f62710",
+        "fingerprint": (
+            "fea90c993acbdf9513ed643e937b685fb169b787:frontend/lib/r5-state.ts:generic-api-key:43"
+        ),
+        "match_sha256": "b0313e9f06c3b3561afd3a6d5c9ed498817d4774c04db7bf2c99f0fa46ca0c09",
+    },
+    {
+        "rule": "generic-api-key",
+        "path": "frontend/v41-tests/r5-session.test.mjs",
+        "source_commit": "fea90c993acbdf9513ed643e937b685fb169b787",
+        "declaration_line": 12,
+        "reported_line": 14,
+        "declaration_sha256": "c8027283e511664618aa03725afc6b32f1af7a0a5d25b044b52965a8aca71085",
+        "reported_line_sha256": "a8d077ea51212ec91af3618641e078c7c0bb5f2ea408f4ab905d15f0df176ee9",
+        "fingerprint": (
+            "fea90c993acbdf9513ed643e937b685fb169b787:"
+            "frontend/v41-tests/r5-session.test.mjs:generic-api-key:14"
+        ),
+        "match_sha256": "dd5d94c5d0130a64161160688a8165448905d8e2b55ef432f8c1f50f7332dbf9",
+    },
+    {
+        "rule": "generic-api-key",
+        "path": "frontend/v41-tests/r5-session.test.mjs",
+        "source_commit": "fea90c993acbdf9513ed643e937b685fb169b787",
+        "declaration_line": 41,
+        "reported_line": 43,
+        "declaration_sha256": "7a6ca01a71857d67e9f1768cac2636ea83b4e82387b21fa6a93debe16375afea",
+        "reported_line_sha256": "ec67e56b54441ab16f3b906b1c1f8f8f67c9ce89db89ce7e4054a2b765e1b979",
+        "fingerprint": (
+            "fea90c993acbdf9513ed643e937b685fb169b787:"
+            "frontend/v41-tests/r5-session.test.mjs:generic-api-key:43"
+        ),
+        "match_sha256": "dd5d94c5d0130a64161160688a8165448905d8e2b55ef432f8c1f50f7332dbf9",
+    },
+]
+
 
 # Exact author-only increment accepted by SCAN_METADATA_d6fb87b.md; no copy/dir/index grant.
 APPROVED_V41_ADDITIONAL_HISTORY: dict[str, object] = {
@@ -94,6 +156,14 @@ APPROVED_V41_PAGE11_BINDING: dict[str, object] = {
 }
 
 
+def approved_history_growth(field: str) -> list[dict[str, object]]:
+    if field == ADDITIONAL_HISTORY_FIELD:
+        return [APPROVED_V41_ADDITIONAL_HISTORY]
+    if field == "historical_findings":
+        return APPROVED_A5_SCAN_HISTORY
+    return []
+
+
 @cache
 def public_sources() -> dict[str, bytes]:
     return {
@@ -145,14 +215,16 @@ def test_exact_dir_index_native_and_history_derivation(repository: Path) -> None
     assert len(derived["rules"]) == len(original["rules"]) == 222
     assert sum(len(x.get("allowlists", [])) for x in derived["rules"]) == 45
     assert sum(len(x.get("allowlists", [])) for x in original["rules"]) == 96
-    assert len(scanner.APPROVED_TEST_HISTORY) == 20
+    assert len(scanner.APPROVED_TEST_HISTORY) == 24
     assert len(v4_history_findings()) == 13
     provenance = json.loads((ROOT / "scripts/gitleaks_rules.json").read_text())
     old = json.loads(
         subprocess.check_output(["git", "show", "7c262fb:scripts/gitleaks_rules.json"], cwd=ROOT)
     )
     assert provenance["exceptions"][:45] == old["exceptions"]
-    assert provenance["historical_findings"] == old["historical_findings"]
+    assert provenance["historical_findings"] == (
+        old["historical_findings"] + APPROVED_A5_SCAN_HISTORY
+    )
 
 
 @pytest.mark.parametrize("which", range(13))
@@ -469,9 +541,7 @@ def test_preflight_all_exact_snapshots_and_preserved_config(tmp_path: Path) -> N
         "v4_historical_findings",
         "v4_additional_historical_findings",
     ):
-        assert current[field] == old[field] + (
-            [APPROVED_V41_ADDITIONAL_HISTORY] if field == ADDITIONAL_HISTORY_FIELD else []
-        )
+        assert current[field] == old[field] + approved_history_growth(field)
     assert len(v4_preflight_history_findings()) == 109
     config = tomllib.loads(scanner.history_config().decode())
     baseline = tomllib.loads(
@@ -747,9 +817,7 @@ def test_discovery_metadata_preserves_exact_history_and_only_moves_fixed_spans()
         "v4_historical_findings",
         "v4_additional_historical_findings",
     ):
-        assert current[field] == before[field] + (
-            [APPROVED_V41_ADDITIONAL_HISTORY] if field == ADDITIONAL_HISTORY_FIELD else []
-        )
+        assert current[field] == before[field] + approved_history_growth(field)
     assert (
         current["v4_preflight_historical_findings"][:94]
         == before["v4_preflight_historical_findings"]
@@ -905,9 +973,7 @@ def test_legacy_single_delta_preserves_all_existing_bindings() -> None:
         "v4_historical_findings",
         "v4_additional_historical_findings",
     ):
-        assert current[field] == previous[field] + (
-            [APPROVED_V41_ADDITIONAL_HISTORY] if field == ADDITIONAL_HISTORY_FIELD else []
-        )
+        assert current[field] == previous[field] + approved_history_growth(field)
     assert current["v4_merge_copy_bindings"][:2] == previous["v4_merge_copy_bindings"]
     assert (
         current["v4_preflight_historical_findings"][:103]
@@ -1007,9 +1073,7 @@ def test_r2_old_exact_metadata_and_copy_bindings_preserved() -> None:
         "v4_historical_findings",
         "v4_additional_historical_findings",
     ):
-        assert new[field] == old[field] + (
-            [APPROVED_V41_ADDITIONAL_HISTORY] if field == ADDITIONAL_HISTORY_FIELD else []
-        )
+        assert new[field] == old[field] + approved_history_growth(field)
     assert new["v4_preflight_historical_findings"][:104] == old["v4_preflight_historical_findings"]
     assert new["v4_merge_copy_anchors"][:28] == old["v4_merge_copy_anchors"]
     assert new["v4_merge_copy_bindings"][:2] == old["v4_merge_copy_bindings"]
@@ -1104,9 +1168,7 @@ def test_9727_metadata_is_one_position_and_one_blob_only() -> None:
         "v4_historical_findings",
         "v4_additional_historical_findings",
     ):
-        assert new[field] == old[field] + (
-            [APPROVED_V41_ADDITIONAL_HISTORY] if field == ADDITIONAL_HISTORY_FIELD else []
-        )
+        assert new[field] == old[field] + approved_history_growth(field)
     assert new["v4_preflight_historical_findings"][:106] == old["v4_preflight_historical_findings"]
     changed = []
     for previous, current in zip(old["exceptions"], new["exceptions"], strict=True):
@@ -1227,9 +1289,12 @@ def test_final_enum_exact_native_author_and_copies(
 
 def test_final_enum_preserves_rules_and_all_previous_approvals() -> None:
     base = "5f103e6b28ac6fe1486431b8a142b4227ca5a443"
-    for path in (".gitleaks.toml", "scripts/scan_secrets.py"):
+    for path, source in (
+        (".gitleaks.toml", base),
+        ("scripts/scan_secrets.py", A5_SCAN_HISTORY_COMMIT),
+    ):
         assert (ROOT / path).read_bytes() == subprocess.check_output(
-            ["git", "show", base + ":" + path], cwd=ROOT
+            ["git", "show", source + ":" + path], cwd=ROOT
         )
     old = json.loads(
         subprocess.check_output(["git", "show", base + ":scripts/gitleaks_rules.json"], cwd=ROOT)
@@ -1255,6 +1320,8 @@ def test_final_enum_preserves_rules_and_all_previous_approvals() -> None:
             assert new[field] == old[field] + [APPROVED_V41_PAGE11_BINDING]
         elif field == ADDITIONAL_HISTORY_FIELD:
             assert new[field] == old[field] + [APPROVED_V41_ADDITIONAL_HISTORY]
+        elif field == "historical_findings":
+            assert new[field] == old[field] + APPROVED_A5_SCAN_HISTORY
         else:
             assert new[field] == old[field]
     native = tomllib.loads(scanner.history_config().decode())

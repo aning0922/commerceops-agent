@@ -238,3 +238,66 @@ linux-x64-gnu,linux-x64-musl,win32-arm64-msvc,win32-x64-msvc}`），无新增/�
 首次失败后无自动重试、手动重试计数 2。
 
 未改业务逻辑/后端，未 push/PR/CI，零真实模型调用；回归改写的 tracked `frontend/evidence/**` 已恢复。
+
+---
+
+## 11. SCAN-PINS：历史锚定测试同步 A5 已签 4 条指纹
+
+**授权**：`CONSTRUCTION_AUTHORIZATION_ADDENDUM_SCAN_PINS_2026-12-03.md`（APPROVED）
+**受测代码**：`492da57`（tree `501c2bc`，分支 `codex/r5-a5-agent-20261202`）；
+本批仅改 4 个测试文件与本证据节，未 push。
+
+### 11.1 修复前失败清单（本批实跑）
+
+命令：`uv run --frozen python -m pytest tests/test_v4_scan_compat.py
+tests/test_pr53_scan_anchor.py tests/test_m3_scan_compat.py tests/test_quality_gates.py -m offline -q`
+
+结果：**10 failed, 566 passed in 880.20s**，与集成预检（`095dbbb`，tree `501c2bc`；
+5010 passed / 11 failed，其中 10 个本组锚定 + 1 个 tzdata）分层一致：
+
+| # | 失败测试 | 原因 |
+|---|---|---|
+| 1 | `test_v4_scan_compat.py::test_exact_dir_index_native_and_history_derivation` | `APPROVED_TEST_HISTORY` 计数 20→24 与 `historical_findings` 增量未同步 |
+| 2 | `test_v4_scan_compat.py::test_preflight_all_exact_snapshots_and_preserved_config` | `historical_findings` 增量未同步 |
+| 3 | `test_v4_scan_compat.py::test_discovery_metadata_preserves_exact_history_and_only_moves_fixed_spans` | 同上 |
+| 4 | `test_v4_scan_compat.py::test_legacy_single_delta_preserves_all_existing_bindings` | 同上 |
+| 5 | `test_v4_scan_compat.py::test_r2_old_exact_metadata_and_copy_bindings_preserved` | 同上 |
+| 6 | `test_v4_scan_compat.py::test_9727_metadata_is_one_position_and_one_blob_only` | 同上 |
+| 7 | `test_v4_scan_compat.py::test_final_enum_preserves_rules_and_all_previous_approvals` | 增量未同步 + `scan_secrets.py` 字节锚点仍指向 `5f103e6` |
+| 8 | `test_pr53_scan_anchor.py::test_pr53_metadata_is_one_anchor_only` | `after == before` 未容纳 `historical_findings` 增量 |
+| 9 | `test_m3_scan_compat.py::test_m3_sources_are_pinned_and_missing_source_fails_closed` | 计数 20→24 未同步 |
+| 10 | `test_quality_gates.py::test_approved_actual_history_findings_are_exact_and_git_only` | 计数 20→24 未同步 |
+
+tzdata 基线（`test_commerce_contracts.py::test_midnight_fallback_uses_first_midnight_not_current_fold`）
+为外部环境问题，不在本批范围。
+
+### 11.2 期望同步（只添加 A5 已签指纹，不放宽断言）
+
+4 条精确指纹（`scripts/scan_secrets.py` `APPROVED_TEST_HISTORY` 末四条，逐字节核对）：
+
+| rule | source_commit | path | reported_line |
+|---|---|---|---|
+| generic-api-key | `6a4f90fcedab1c34a68f15ccfb692096b01d291e` | `frontend/app/r5/[[...path]]/page.tsx` | 14 |
+| generic-api-key | `fea90c993acbdf9513ed643e937b685fb169b787` | `frontend/lib/r5-state.ts` | 43 |
+| generic-api-key | `fea90c993acbdf9513ed643e937b685fb169b787` | `frontend/v41-tests/r5-session.test.mjs` | 14 |
+| generic-api-key | `fea90c993acbdf9513ed643e937b685fb169b787` | `frontend/v41-tests/r5-session.test.mjs` | 43 |
+
+| 文件 | 改动 |
+|---|---|
+| `tests/test_v4_scan_compat.py` | 新增 `APPROVED_A5_SCAN_HISTORY`（4 条完整记录）与 `approved_history_growth()`；计数 20→24；6 处 `historical_findings` 精确增量断言；`scan_secrets.py` 字节锚点由 `5f103e6` 更新为 A5 补充单提交 `31650ae`（`.gitleaks.toml` 仍锚定 `5f103e6`） |
+| `tests/test_pr53_scan_anchor.py` | 新增同源 `APPROVED_A5_SCAN_HISTORY`；`after == before` 前要求 `historical_findings` 恰为 `before + 4 条`；PR53 锚点仍恰一个 |
+| `tests/test_m3_scan_compat.py` | `APPROVED_TEST_HISTORY` 计数 20→24 |
+| `tests/test_quality_gates.py` | 计数 20→24；历史行绑定参数化由 `range(3, 20)` 扩为 `range(3, 24)`，覆盖新增 4 行 |
+
+未改 `scripts/scan_secrets.py`、`scripts/gitleaks_rules.json`、`.gitleaks.toml` 或生产代码；
+未新增白名单；断言仅做精确增量，无删除或放宽。
+
+### 11.3 结果
+
+| Gate | 命令 | 结果 |
+|---|---|---|
+| SP-G1 定向 | 上述 4 文件 `pytest -m offline -q` | **580 passed**（0 failed）in 1048.84s；较修复前 566 passed 增加 4 个新增参数化行 |
+| SP-G2 全量 | `uv run --frozen python -m pytest -m offline -q` | **1 failed, 5024 passed, 822 deselected** in 1382.81s；唯一失败为 tzdata 基线 `test_commerce_contracts.py::test_midnight_fallback_uses_first_midnight_not_current_fold` |
+| SP-G3 无弱化 | 逐条 diff | 只添加 4 条已签指纹与计数同步，无断言删除/放宽 |
+| 文档 | `uv run --frozen python -m scripts.check_docs` | Markdown 375 files, errors=0（含 `git diff --check`） |
+| 敏感扫描 | `uv run --frozen python -m scripts.scan_secrets` | dir 0 / index 0 / git blocking 0（reviewed false positives 2172，含 A5 4 条） |
