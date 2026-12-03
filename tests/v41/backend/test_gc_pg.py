@@ -5,8 +5,9 @@ have different time premises. Neither is evidence of natural 24-hour lifecycle o
 """
 
 import json
+import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from uuid import uuid4
@@ -15,15 +16,22 @@ import psycopg
 import pytest
 from commerceops.application.replenishment.contracts import WebFailure
 from commerceops.application.v41 import contracts as dto
-from commerceops.infrastructure.database import connect
-from commerceops.infrastructure.v4_demo_seed import gc_tenant
-from commerceops.infrastructure.v4_demo_sessions import DB, bounded
+from commerceops.infrastructure.database import DatabaseSettings, connect
+from commerceops.infrastructure.v4_demo_seed import (
+    gc_tenant,
+    grant_v4_runtime,
+    initialize_fixture,
+)
+from commerceops.infrastructure.v4_demo_sessions import DB, DemoConfig, bounded
+from commerceops.infrastructure.v4_demo_store import DemoStore
 from commerceops.infrastructure.v41_runtime import TABLES, grant_runtime
 from commerceops.infrastructure.v41_security import activate_policy, binding_proof
 from commerceops.infrastructure.v41_store import BusinessStore
+from commerceops.infrastructure.web_config import WebConfig
+from psycopg import sql as pgsql
 
-from tests.v4.test_demo_sessions_pg import DemoPG
-from tests.v4.test_demo_sessions_pg import demo as demo
+from tests.test_p4_acceptance_pg import initialize_schema
+from tests.v4.test_demo_sessions_pg import API, ORIGIN, DemoPG
 from tests.v41.backend.gc_fixture import (
     CORE,
     LABEL,
@@ -37,6 +45,40 @@ from tests.v41.backend.gc_fixture import (
     populate,
     restore,
 )
+
+
+@pytest.fixture
+def demo() -> Iterator[DemoPG]:
+    """Historical synthetic fixture: the GC scope is defined on the 0025 schema."""
+    base = DatabaseSettings()
+    assert base.runtime_password_file is not None
+    name = "v4_demo_" + uuid4().hex
+    owner = base.model_copy(update={"name": name})
+    app = owner.model_copy(
+        update=dict(
+            user="commerceops_app",
+            password_file=base.runtime_password_file,
+            runtime_password_file=None,
+        )
+    )
+    with psycopg.connect(**base.kwargs(), autocommit=True) as admin:
+        admin.execute(pgsql.SQL("CREATE DATABASE {}").format(pgsql.Identifier(name)))
+        try:
+            initialize_schema(owner, "0025_v41_catalog_operations")
+            with connect(owner) as db:
+                initialize_fixture(db)
+                grant_v4_runtime(db)
+            web = WebConfig(
+                app,
+                secrets.token_bytes(32),
+                secrets.token_bytes(32),
+                (ORIGIN,),
+                transport_mode="local_http",
+            )
+            config = DemoConfig(web, API, enabled=True)
+            yield DemoPG(owner, app, config, DemoStore(config))
+        finally:
+            admin.execute(pgsql.SQL("DROP DATABASE {} WITH (FORCE)").format(pgsql.Identifier(name)))
 
 
 @pytest.fixture
