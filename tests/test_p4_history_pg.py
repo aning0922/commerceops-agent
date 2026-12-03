@@ -647,10 +647,14 @@ def test_0016_upgrade_preserves_original_rows_payload_and_unknown_attempt(
                   WHERE schemaname IN ('business','checkpoints') AND tablename NOT IN
                   ('alembic_version','web_credentials','web_sessions','web_login_attempts')""").fetchall()
                 for table in tables:
+                    # 0027 adds r5_* columns to existing M1 tables; compare original columns.
+                    base = sql.SQL(
+                        "to_jsonb(t) - 'r5_draft_id' - 'evidence_kind' - 'r5_evidence_id'"
+                    )
                     expression = (
-                        sql.SQL("(to_jsonb(t)-'history_message_id')::text")
+                        sql.SQL("({}-'history_message_id')::text").format(base)
                         if table["tablename"] == "p4_read_replies"
-                        else sql.SQL("row_to_json(t)::text")
+                        else sql.SQL("({})::text").format(base)
                     )
                     rows = db.execute(
                         sql.SQL("SELECT {} AS body FROM {}.{} t").format(
@@ -753,6 +757,12 @@ def test_0016_upgrade_preserves_original_rows_payload_and_unknown_attempt(
             "business.v41_action_receipts",
             "business.v41_action_events",
             "business.v41_security_policy",
+            "business.r5_action_confirmations",
+            "business.r5_action_drafts",
+            "business.r5_action_evidence",
+            "business.r5_import_jobs",
+            "business.r5_import_receipts",
+            "business.r5_settlement_rows",
         }
         assert set(after) <= set(current)
         assert all(
@@ -778,6 +788,12 @@ def test_0016_upgrade_preserves_original_rows_payload_and_unknown_attempt(
                 "p6_copy_candidates",
                 "p6_copy_decisions",
                 "p6_copy_drafts",
+                "r5_action_confirmations",
+                "r5_action_drafts",
+                "r5_action_evidence",
+                "r5_import_jobs",
+                "r5_import_receipts",
+                "r5_settlement_rows",
                 "v4_demo_fixture_versions",
                 "v4_demo_tenants",
                 "v4_demo_shops",
