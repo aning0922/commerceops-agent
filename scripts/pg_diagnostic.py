@@ -125,15 +125,24 @@ def combined_groups(nodes: list[str]) -> dict[str, list[str]]:
     ]
     groups: dict[str, list[str]] = {}
     if ordinary:
-        # Keep each command well inside the 300s cap; chunk the shared batch.
+        # Commands take file paths, so pack whole modules; never split a module.
         width = 60
         if len(ordinary) <= width:
             groups["combined-existing"] = ordinary
         else:
-            for offset in range(0, len(ordinary), width):
-                groups[f"combined-existing-part-{offset // width + 1}"] = ordinary[
-                    offset : offset + width
-                ]
+            modules: dict[str, list[str]] = {}
+            for node in ordinary:
+                modules.setdefault(node.split("::", 1)[0], []).append(node)
+            part = 1
+            current: list[str] = []
+            for nodes in modules.values():
+                if current and len(current) + len(nodes) > width:
+                    groups[f"combined-existing-part-{part}"] = current
+                    part += 1
+                    current = []
+                current.extend(nodes)
+            if current:
+                groups[f"combined-existing-part-{part}"] = current
     for path in [*standalone_paths, *p5_paths, *m3_paths, *r5_paths]:
         label = "combined-existing-" + path.removeprefix("tests/").removesuffix(".py").replace(
             "/", "-"
