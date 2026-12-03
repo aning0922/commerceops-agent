@@ -362,8 +362,7 @@ APPROVED_TEST_HISTORY: tuple[dict[str, Any], ...] = (
         "declaration_sha256": "6126ee62917cb4dcde79afaee27cbbdb49b7e97f10360b54bc33bb4cdc21f49e",
         "reported_line_sha256": "6fe0a137a94f2b16b416d02ff5a7075259be932a03162fad793d790120f62710",
         "fingerprint": (
-            "fea90c993acbdf9513ed643e937b685fb169b787:"
-            "frontend/lib/r5-state.ts:generic-api-key:43"
+            "fea90c993acbdf9513ed643e937b685fb169b787:frontend/lib/r5-state.ts:generic-api-key:43"
         ),
         "match_sha256": "b0313e9f06c3b3561afd3a6d5c9ed498817d4774c04db7bf2c99f0fa46ca0c09",
     },
