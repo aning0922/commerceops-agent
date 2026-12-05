@@ -143,9 +143,10 @@
 
 ## 7. 未完成 / 边界
 
-- A6b 四种分摊方法选择与对账链路、历史修正的读取/应用逻辑未实现（0028 已预留 version 字段；
-  本包 confirm 对已存在的 `cost_key`/`freight_key` 一律拒绝，历史修正需要 A6b 增加显式的 versioned
-  confirm 策略，并保证旧版本可追溯）。
+- A6b（四种分摊模式、sources→allocated→contribution 对账链、versioned supersede 历史修正）已在
+  后续提交实现，见 `docs/r5/A6B_DESIGN.md`。A6a 原语义保留：不带 `supersede` 的 confirm 对已存在的
+  `cost_key`/`freight_key` 一律 `LEDGER_CONFLICT`；带 `supersede=True` 时按版本链追加（0028 预留的
+  `version/supersedes_job_id`）。
 - A6c 前端与 A6d Gate 证据包未实现。
 - 未 push、未开 PR、未触发 CI、未合并 main；无真实平台/模型/Secret/旧库访问。
 - `tests/test_p4_first_create_negatives_pg.py` 的 emit 字段 `new_tables_empty=43` 为 0025 时点

@@ -49,6 +49,7 @@ def _preview(
     mapping: dto.FreightBatchColumnMapping | None = None,
     existing: frozenset[str] = frozenset(),
     file_format: str = "csv",
+    supersede: bool = False,
 ) -> dto.FreightBatchPreview:
     return preview_freight_batch(
         data,
@@ -57,6 +58,7 @@ def _preview(
         mapping=mapping if mapping is not None else support.FREIGHT_MAPPING,
         index=support.index(),
         existing_freight_keys=existing,
+        supersede=supersede,
     )
 
 
@@ -297,3 +299,57 @@ def test_group_shipments_rejects_more_than_100_skus_with_a_domain_error() -> Non
     with pytest.raises(dto.LedgerRejected) as caught:
         group_shipments(tuple(_wide_line(position) for position in range(101)))
     assert caught.value.code == "SHIPMENT_TOO_LARGE"
+
+
+def test_existing_freight_key_requires_explicit_supersede() -> None:
+    data = (
+        HEADER + "SHIP-E,SKU-A1,12,1,0.01,100,30,TWD,2026-10-20T03:00:00Z,quantity,imported,,\n"
+    ).encode()
+    existing = frozenset({"SHIP-E|shop-a/sku-a1"})
+    blocked = _preview(data, existing=existing)
+    assert blocked.state == "INVALID" and blocked.lines == ()
+    assert [issue.code for issue in blocked.issues] == ["FREIGHT_LINE_EXISTS"]
+    correction = _preview(data, existing=existing, supersede=True)
+    assert correction.state == "READY" and correction.issue_count == 0
+    assert [line.quantity for line in correction.lines] == [12]
+
+
+def test_blank_allocation_mode_is_rejected_not_inferred() -> None:
+    data = (
+        HEADER + "SHIP-M,SKU-A1,10,1,0.01,100,30,TWD,2026-10-20T03:00:00Z,,imported,,\n"
+    ).encode()
+    preview = _preview(data)
+    assert preview.state == "INVALID" and preview.lines == ()
+    assert [issue.code for issue in preview.issues] == ["INVALID_MODE"]
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("quantity", ("30", "90")),
+        ("billed_weight", ("40", "80")),
+        ("billed_volume", ("30", "90")),
+        ("value", ("30", "90")),
+    ],
+)
+def test_each_mode_from_import_content_drives_allocation(
+    mode: str, expected: tuple[str, str]
+) -> None:
+    data = (
+        HEADER
+        + f"SHIP-MODE,SKU-A1,1,1,0.1,100,120,TWD,2026-10-20T03:00:00Z,{mode},imported,,\n"
+        + f"SHIP-MODE,SKU-A2,3,2,0.3,300,120,TWD,2026-10-20T03:00:00Z,{mode},imported,,\n"
+    ).encode()
+    preview = _preview(data)
+    assert preview.state == "READY"
+    shipments = group_shipments(preview.lines)
+    assert [shipment.mode for shipment in shipments] == [mode]
+    allocation = compute.allocate_freight(shipments[0])
+    assert [(line.sku_key, line.amount) for line in allocation.allocations] == [
+        ("shop-a/sku-a1", expected[0]),
+        ("shop-a/sku-a2", expected[1]),
+    ]
+    assert allocation.residual == "0"
+    assert sum(
+        (dto.parse_amount(line.amount) for line in allocation.allocations), Decimal(0)
+    ) == Decimal(120)

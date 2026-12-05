@@ -1,0 +1,128 @@
+# R5 A6b 设计与证据：四种分摊、对账链与历史修正
+
+**分支**：`claude/r5-a6-import-ledger-recon-a138fe`（独立 worktree）
+**基线**：`main = 35e3fba`（tag `r5-amin-20261203`）；接续 A6a 与其修复批 `ae31765`。
+**授权**：A6 施工授权（2026-12-05）+ 独立审查修复批指示；本文件只覆盖 **A6b**。
+**迁移**：仍只有 `0028_r5_cost_freight_recon`（A6a 已建）；A6b 未新增迁移、未改写 ≤0027。
+
+---
+
+## 1. 范围
+
+| 能力 | 本包 |
+|---|---|
+| 四种分摊 | `quantity / billed_weight / billed_volume / value`，由导入文件 `allocation_basis` 列**显式声明**，不推断 |
+| 对账链 | `sources → allocated → contribution`：每个 SKU 行带可定位 source locator，未解释差额可定位，未知量保持 `None` |
+| 历史修正 | `ConfirmLedgerImport.supersede=True` 的显式 versioned confirm（成本与头程行级追加新版本） |
+| 不可分摊 | 全零分母批次按 shipment 单行解释，不计入任何 SKU 的 0 成本 |
+| 不做 | A6c 前端、A6d 证据包；不新增迁移/表；真实平台/模型/Secret/旧库 |
+
+## 2. 历史修正（versioned confirm）
+
+- 合同：`ConfirmLedgerImport.supersede: bool = False`。新错误码 `SUPERSEDE_UNSUPPORTED`。
+- 预览：`preview_sku_cost(..., supersede=True)` / `preview_freight_batch(..., supersede=True)`
+  对已存在行键不再报 `COST_KEY_EXISTS` / `FREIGHT_LINE_EXISTS`；默认（False）行为不变。
+  幂等摘要含 `supersede` 影响下的 issue 集合，纠正候选与原候选摘要不同。
+- 确认：确认事务内对候选行键取**每个键的最新版本**（`DISTINCT ON ... ORDER BY version DESC`），
+  新行写 `version = 最新版本 + 1`、`supersedes_job_id = 最新版本所在 job`；不存在的键仍写
+  `version=1 / supersedes_job_id=NULL`。同一文件可混合“新键 + 纠正键”。
+- 旧版本行原样保留（0028 守卫禁止 UPDATE/DELETE）；旧 job 状态保持 `COMMITTED`，版本链在行级
+  追溯，不把整个 job 标成 `SUPERSEDED`（一个 job 可能只有部分键被纠正）。
+- 读回 `cost_records` / `shipments` 取每键最新版本，因此纠正后核算自动使用新版本。
+- 并发：两个并发纠正都读到版本 N 时，`UNIQUE(shop_id, key, version)` 使后到者整体回滚为
+  `LEDGER_CONFLICT`，重试后读到 N+1 再写 N+2；不会产生分叉版本。
+- 边界：
+  - `settlement_transactions` 不支持 supersede → `SUPERSEDE_UNSUPPORTED`（结算行是流水事实，无版本语义）。
+  - 头程**批次头字段**（currency/freight_total/allocation_basis/occurred_at）参与跨 job 一致性预检；
+    纠正只允许行级字段（quantity/weight/volume/value）。改批次头必须换新 `shipment_id`，
+    否则确认报 `LEDGER_CONFLICT`（0028 延迟触发器仍是最终兜底）。
+  - 同一 `request_key` 重放仍返回原回执；对已 `COMMITTED` job 用新请求键再确认 → `NOT_CONFIRMABLE`。
+
+## 3. 四种分摊模式
+
+- 导入列 `allocation_basis` 必填且只接受四个值；空值/未知值/拼写错误报 `INVALID_MODE`，
+  预览 INVALID，不落入默认模式（`test_blank_allocation_mode_is_rejected_not_inferred`）。
+- `group_shipments` 把同一批次的行组装为 `ShipmentRecord(mode=allocation_basis, ...)`；
+  同批次该列不一致仍是 `SHIPMENT_CONFLICT`。
+- `compute.allocate_freight` 按模式取权重：数量 `quantity`、重量 `weight_kg`、体积 `volume_m3`、
+  货值 `goods_value`；整数最小单位（1e-5）最大余数法分配，`residual="0"`，
+  `sum(allocations) == freight_total` 由 `FreightAllocation.balanced` 校验。
+- 全零分母（所选模式权重合计为 0）抛 `ALLOCATION_DENOMINATOR`；对账层按 shipment 单行解释。
+
+## 4. 对账链（`compute.reconcile`）
+
+新合同（`contracts.py`）：
+
+- `ReconciliationSource`：`component ∈ {net_sales, marketplace_fees, cogs, inbound_freight}`、
+  `amount`、`basis`、`locator`。
+- `ReconciliationRow`：按 SKU 的四分量（未知为 `None`）、`contribution`、排序去重的
+  `sources` 与 `unexplained`；`state ∈ {COMPLETE, PARTIAL, UNKNOWN}`。
+  行级校验：COMPLETE ⇒ 四分量齐全、`contribution = net − fees − cogs − freight`、无 unexplained；
+  PARTIAL/UNKNOWN ⇒ `contribution=None` 且 unexplained 非空；PARTIAL 必须有收入；
+  UNKNOWN 必须无收入。
+- `ReconciliationUnallocated`：`shipment_id / mode / reason=ALLOCATION_DENOMINATOR / sku_keys /
+  amount / currency / occurred_at / locator`，每个不可分摊批次**一行**。
+- `ReconciliationReport`：`rows / unallocated / unexplained / contribution`（完整
+  `ProfitContribution`）+ `state`。校验：行按 SKU 唯一有序、`unexplained` 恰为行级与
+  批次级 locator 的并集；COMPLETE ⇔ contribution COMPLETE 且无批次阻塞且所有行 COMPLETE；
+  COMPLETE 时逐分量与 `contribution` 对账相等；UNKNOWN 时 freight 必须整体未知。
+
+locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):...$`）：
+
+| 来源 | locator |
+|---|---|
+| 收入行 | `revenue:<transaction_id>:<fee_code>` |
+| 平台费行 | `fee:<transaction_id>:<fee_code>` |
+| 成本行（导入） | `cost:imported_synthetic:<job_id 或 file_digest>:<row>` |
+| 成本行（参考费率） | `cost:reference_rate:<reference_id>:<from>:<to>` |
+| 成本行（人工） | `cost:manual:<reference_id>` |
+| 头程分摊 | `freight:<shipment_id>:<sku_key>` |
+| 不可分摊批次 | `unallocated:<shipment_id>` |
+| 缺成本 | `cogs:<sku_key>`（与 `unknown_components` 同词表） |
+
+`contribution` 扩展：新增 `unallocated_shipments: Sequence[str] = ()`。有不可分摊批次在期间内时，
+`inbound_freight` 进入 `unknown_components`、`inbound_freight_allocated=None`、
+`known_subtotal` 整项剔除 freight、`contribution=None`、`completeness="PARTIAL"`。
+无该参数时行为与 A6a 完全一致。
+
+对账语义：
+
+- 有收入 SKU：net/fees 已知；成本解析失败（含 `EQUAL_PRIORITY` 等）⇒ cogs `None`、
+  unexplained 含 `cogs:<sku>`；其 SKU 所在批次不可分摊 ⇒ freight `None`、unexplained 含
+  `unallocated:<shipment>`。
+- 有分摊但无收入 SKU（跨期或未售）：整行 UNKNOWN，收入/成本/贡献为 `None`，
+  所有 source locator 进 unexplained；`UNKNOWN` 不当 0。
+- 期间外的批次不参与报告（含不可分摊批次），避免把其他期间的问题带入本期。
+- 报告 COMPLETE 时逐分量与 `contribution` 相等；非 COMPLETE 时已知行仍给出可核对金额，
+  但不强求行合计等于 `known_subtotal`（未知分量按整项剔除的既有语义）。
+
+## 5. 测试与实际结果（本机，2026-12-05）
+
+自有 PG：容器 `r5a6-20261205-pg`（PostgreSQL 17），`127.0.0.1:55442`，卷
+`r5a6-20261205-pgdata`；每例新建/删除 `r5_a6_<hex>` 数据库。
+
+| 命令 | 结果 |
+|---|---|
+| `uv run --frozen python -m pytest tests/r5 -m offline -q` | 315 passed / 59 deselected |
+| `COMMERCEOPS_DB_*=<owned> pytest tests/r5 -m integration -q` | 59 passed / 315 deselected（143.91s） |
+| `pytest tests/r5/backend/test_import_ledger_pg.py -m integration -q` | 13 passed（新增 4：成本 supersede/结算拒绝 supersede/头程行级 supersede+头改动拒绝/读回对账） |
+| `pytest tests/r5/backend/test_reconciliation.py -m offline -q` | 12 passed（四模式参数化、全零分母单行、无收入 UNKNOWN、期间外批次、固定种子双跑哈希、行/报告诚实性负例、shop-a 缺成本解释） |
+| `pytest tests/r5/backend/test_freight_import.py -m offline -q` | 17 passed（四模式导入→分组→分摊、空模式拒绝、既有键 supersede 预览） |
+| `uv run --frozen ruff check .` / `ruff format --check .` | 通过 / 1072 files formatted |
+| `uv run --frozen mypy` | Success（691 files） |
+| P3/P4/P5 簿记 pin 套件（owned ambient 0028：read_reply/first_create/history/f02/m2_backup/test_postgres） | 74 passed（515.60s） |
+| 全量 `pytest -m offline` | 5048 passed / 18 failed / 835 deselected（1337.65s）；18 例全部为既有环境项：17 例 e2e 缺 `frontend/node_modules`（`Cannot find module 'ajv/dist/2020.js'`，直接运行 validator 已复现）、1 例 Havana/tzdata 本机既有失败 |
+| `python -m scripts.r5_golden verify --out tests/fixtures/r5` | 通过（未改金标与 manifest） |
+| `python -m scripts.scan_secrets` | blocking_findings=0（reviewed 误报 2172 保持既有分类） |
+
+固定种子金标：`test_fixed_seed_two_runs_give_identical_hashes` 用 `scripts.r5_golden.Lcg(51001)`
+洗牌 lines/costs/shipments 两次，报告对象相等且 `canonical_bytes` SHA-256 一致；该测试只证明
+“同输入同输出”，期望金额由用例手写，不由被测代码反算。
+
+## 6. 未完成 / 边界
+
+- A6c 前端与 A6d Gate 证据包未实现。
+- 结算流水不提供版本纠正；如未来需要，必须以独立设计新增（本包显式拒绝）。
+- 头程批次头字段修正需要新 `shipment_id`；同一批次内“拆行/合行”的纠正未提供专门工具。
+- 对账的 `sources` 上限 1000/行、`rows` 上限 500，超出需分批查询。
+- 未 push、未开 PR、未触发 CI、未合并 main；无真实平台/模型/Secret/旧库访问。

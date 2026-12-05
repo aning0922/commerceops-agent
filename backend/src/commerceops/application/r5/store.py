@@ -134,6 +134,8 @@ class R5LedgerStore:
                 if existing is not None:
                     return self._replayed(existing, command)
                 preview = _preview(row)
+                if command.supersede and isinstance(preview, dto.SettlementPreview):
+                    raise dto.LedgerRejected("SUPERSEDE_UNSUPPORTED")
                 now_row = db.execute("SELECT clock_timestamp() AS now").fetchone()
                 if now_row is None:
                     raise dto.LedgerRejected("RESOURCE_NOT_FOUND")
@@ -148,10 +150,11 @@ class R5LedgerStore:
                 )
                 if isinstance(preview, dto.SettlementPreview):
                     _confirm_settlement(db, row, preview, command, now, committed)
+                    versions: dict[str, tuple[int, UUID | None]] = {}
                 elif isinstance(preview, dto.SkuCostPreview):
-                    _confirm_cost(db, row, preview, command, now, committed)
+                    versions = _confirm_cost(db, row, preview, command, now, committed)
                 elif isinstance(preview, dto.FreightBatchPreview):
-                    _confirm_freight(db, row, preview, command, now, committed)
+                    versions = _confirm_freight(db, row, preview, command, now, committed)
                 else:
                     raise dto.LedgerRejected("KIND_MISMATCH")
                 receipt = db.execute(
@@ -170,7 +173,7 @@ class R5LedgerStore:
                         len(preview.lines),
                     ),
                 ).fetchone()
-                _insert_lines(db, row, command, preview)
+                _insert_lines(db, row, command, preview, versions)
                 db.execute(
                     """UPDATE business.r5_import_jobs
                     SET state='COMMITTED', committed_at=clock_timestamp() WHERE id=%s""",
@@ -337,16 +340,18 @@ def _confirm_cost(
     command: dto.ConfirmLedgerImport,
     now: Any,
     committed_file: bool,
-) -> None:
+) -> dict[str, tuple[int, UUID | None]]:
     keys = sorted({line.cost_key for line in preview.lines})
-    existing: frozenset[str] = frozenset()
+    versions: dict[str, tuple[int, UUID | None]] = {}
     if keys:
         ledger_rows = db.execute(
-            """SELECT cost_key FROM business.r5_sku_costs
-            WHERE shop_id=%s AND cost_key = ANY(%s)""",
+            """SELECT DISTINCT ON (cost_key) cost_key, version, job_id
+            FROM business.r5_sku_costs
+            WHERE shop_id=%s AND cost_key = ANY(%s)
+            ORDER BY cost_key, version DESC""",
             (command.shop_id, keys),
         ).fetchall()
-        existing = frozenset(item["cost_key"] for item in ledger_rows)
+        versions = {item["cost_key"]: (item["version"], item["job_id"]) for item in ledger_rows}
     job = ledger.CostJobRecord(
         job_id=row["id"],
         shop_id=row["shop_id"],
@@ -362,8 +367,10 @@ def _confirm_cost(
         command,
         now=now,
         committed_file=committed_file,
-        cost_keys=existing,
+        cost_keys=frozenset(versions),
+        allow_existing=command.supersede,
     )
+    return versions
 
 
 def _confirm_freight(
@@ -373,16 +380,19 @@ def _confirm_freight(
     command: dto.ConfirmLedgerImport,
     now: Any,
     committed_file: bool,
-) -> None:
+) -> dict[str, tuple[int, UUID | None]]:
     keys = sorted({line.freight_key for line in preview.lines})
-    existing: frozenset[str] = frozenset()
+    versions: dict[str, tuple[int, UUID | None]] = {}
     if keys:
         ledger_rows = db.execute(
-            """SELECT freight_key FROM business.r5_freight_lines
-            WHERE shop_id=%s AND freight_key = ANY(%s)""",
+            """SELECT DISTINCT ON (freight_key) freight_key, version, job_id
+            FROM business.r5_freight_lines
+            WHERE shop_id=%s AND freight_key = ANY(%s)
+            ORDER BY freight_key, version DESC""",
             (command.shop_id, keys),
         ).fetchall()
-        existing = frozenset(item["freight_key"] for item in ledger_rows)
+        versions = {item["freight_key"]: (item["version"], item["job_id"]) for item in ledger_rows}
+    existing = frozenset(versions)
     shipment_ids = sorted({line.shipment_id for line in preview.lines})
     if shipment_ids:
         # 同一批次的并发确认必须串行，否则两个不同 SKU 的追加导入可能各自通过一致性预检。
@@ -455,7 +465,9 @@ def _confirm_freight(
         now=now,
         committed_file=committed_file,
         freight_keys=existing,
+        allow_existing=command.supersede,
     )
+    return versions
 
 
 def _insert_lines(
@@ -463,6 +475,7 @@ def _insert_lines(
     row: dict[str, Any],
     command: dto.ConfirmLedgerImport,
     preview: dto.ImportPreview,
+    versions: dict[str, tuple[int, UUID | None]],
 ) -> None:
     if isinstance(preview, dto.SettlementPreview):
         for settlement_line in preview.lines:
@@ -489,12 +502,13 @@ def _insert_lines(
             )
     elif isinstance(preview, dto.SkuCostPreview):
         for cost_line in preview.lines:
+            version, supersedes_job_id = versions.get(cost_line.cost_key, (0, None))
             db.execute(
                 """INSERT INTO business.r5_sku_costs
                 (job_id, row_number, organization_id, shop_id, sku, sku_key, unit_cost,
                  currency, provenance, basis, cost_key, effective_from, effective_to,
-                 source_ref)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                 version, supersedes_job_id, source_ref)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
                     command.job_id,
                     cost_line.row,
@@ -509,17 +523,21 @@ def _insert_lines(
                     cost_line.cost_key,
                     cost_line.effective_from,
                     cost_line.effective_to,
+                    version + 1,
+                    supersedes_job_id,
                     _import_source_ref(cost_line, command.job_id, row["file_digest"]),
                 ),
             )
     else:
         for freight_line in preview.lines:
+            version, supersedes_job_id = versions.get(freight_line.freight_key, (0, None))
             db.execute(
                 """INSERT INTO business.r5_freight_lines
                 (job_id, row_number, organization_id, shop_id, shipment_id, sku, sku_key,
                  quantity, weight_kg, volume_m3, goods_value, freight_total, currency,
-                 allocation_basis, provenance, occurred_at, freight_key, source_ref)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                 allocation_basis, provenance, occurred_at, freight_key, version,
+                 supersedes_job_id, source_ref)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
                     command.job_id,
                     freight_line.row,
@@ -538,6 +556,8 @@ def _insert_lines(
                     freight_line.provenance,
                     freight_line.occurred_at,
                     freight_line.freight_key,
+                    version + 1,
+                    supersedes_job_id,
                     _import_source_ref(freight_line, command.job_id, row["file_digest"]),
                 ),
             )

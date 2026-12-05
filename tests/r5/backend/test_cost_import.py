@@ -25,6 +25,7 @@ def _preview(
     mapping: dto.SkuCostColumnMapping | None = None,
     existing: frozenset[str] = frozenset(),
     file_format: str = "csv",
+    supersede: bool = False,
 ) -> dto.SkuCostPreview:
     return preview_sku_cost(
         data,
@@ -33,6 +34,7 @@ def _preview(
         mapping=mapping if mapping is not None else support.COST_MAPPING,
         index=support.index(),
         existing_cost_keys=existing,
+        supersede=supersede,
     )
 
 
@@ -280,3 +282,15 @@ def test_amount_precision_beyond_five_places_is_rejected() -> None:
     assert preview.state == "INVALID"
     assert [issue.code for issue in preview.issues] == ["INVALID_AMOUNT"]
     assert dto.parse_amount("1.12345") == Decimal("1.12345")
+
+
+def test_existing_cost_key_requires_explicit_supersede() -> None:
+    data = (HEADER + "SKU-A1,82,TWD,imported,,,,,,\n").encode()
+    existing = frozenset({"shop-a/sku-a1|imported_synthetic||"})
+    blocked = _preview(data, existing=existing)
+    assert blocked.state == "INVALID" and blocked.lines == ()
+    assert [issue.code for issue in blocked.issues] == ["COST_KEY_EXISTS"]
+    correction = _preview(data, existing=existing, supersede=True)
+    assert correction.state == "READY" and correction.issue_count == 0
+    assert [line.unit_cost for line in correction.lines] == ["82"]
+    assert correction.job_digest != blocked.job_digest

@@ -510,6 +510,7 @@ def preview_sku_cost(
     mapping: dto.SkuCostColumnMapping | None,
     index: IdentityIndex,
     existing_cost_keys: frozenset[str] = frozenset(),
+    supersede: bool = False,
 ) -> dto.SkuCostPreview:
     try:
         table = parse_file(data, file_format)
@@ -608,7 +609,7 @@ def preview_sku_cost(
         if line.cost_key in seen:
             report(number, ReportedIssue(mapping.sku, "DUPLICATE_COST_KEY"))
             continue
-        if line.cost_key in existing_cost_keys:
+        if line.cost_key in existing_cost_keys and not supersede:
             report(number, ReportedIssue(mapping.sku, "COST_KEY_EXISTS"))
             continue
         seen.add(line.cost_key)
@@ -862,6 +863,7 @@ def preview_freight_batch(
     mapping: dto.FreightBatchColumnMapping | None,
     index: IdentityIndex,
     existing_freight_keys: frozenset[str] = frozenset(),
+    supersede: bool = False,
 ) -> dto.FreightBatchPreview:
     try:
         table = parse_file(data, file_format)
@@ -972,7 +974,7 @@ def preview_freight_batch(
         if line.freight_key in seen:
             report(number, ReportedIssue(mapping.sku, "DUPLICATE_FREIGHT_LINE"))
             continue
-        if line.freight_key in existing_freight_keys:
+        if line.freight_key in existing_freight_keys and not supersede:
             report(number, ReportedIssue(mapping.sku, "FREIGHT_LINE_EXISTS"))
             continue
         shipment_lines = shipment_counts.get(line.shipment_id, 0)
@@ -1145,6 +1147,7 @@ def confirm_cost_policy(
     now: datetime,
     committed_file: bool,
     cost_keys: frozenset[str],
+    allow_existing: bool = False,
 ) -> None:
     _common_confirm(
         state=job.state,
@@ -1159,7 +1162,7 @@ def confirm_cost_policy(
     keys = [line.cost_key for line in job.lines]
     if len(set(keys)) != len(keys):
         raise dto.LedgerRejected("DUPLICATE_LEDGER_ROW")
-    if set(keys) & cost_keys:
+    if not allow_existing and set(keys) & cost_keys:
         raise dto.LedgerRejected("LEDGER_CONFLICT")
 
 
@@ -1170,6 +1173,7 @@ def confirm_freight_policy(
     now: datetime,
     committed_file: bool,
     freight_keys: frozenset[str],
+    allow_existing: bool = False,
 ) -> None:
     _common_confirm(
         state=job.state,
@@ -1184,7 +1188,7 @@ def confirm_freight_policy(
     keys = [line.freight_key for line in job.lines]
     if len(set(keys)) != len(keys):
         raise dto.LedgerRejected("DUPLICATE_LEDGER_ROW")
-    if set(keys) & freight_keys:
+    if not allow_existing and set(keys) & freight_keys:
         raise dto.LedgerRejected("LEDGER_CONFLICT")
 
 

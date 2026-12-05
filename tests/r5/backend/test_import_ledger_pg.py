@@ -102,6 +102,8 @@ def _confirm(
     job: dto.StoredJobRef,
     preview: dto.ImportPreview,
     request_key: UUID | None = None,
+    *,
+    supersede: bool = False,
 ) -> dto.LedgerImportReceipt:
     return store.confirm(
         dto.ConfirmLedgerImport(
@@ -109,6 +111,7 @@ def _confirm(
             request_key=request_key or uuid4(),
             job_id=job.job_id,
             expected_job_digest=preview.job_digest,
+            supersede=supersede,
         )
     )
 
@@ -465,3 +468,186 @@ def test_shipment_over_100_skus_across_jobs_is_rejected(
         _confirm(store, shop_a, job2, second)
     assert caught.value.code == "SHIPMENT_TOO_LARGE"
     assert _count(owner, "r5_freight_lines", shop_a) == 100
+
+
+COST_HEADER = (
+    "sku,unit_cost,currency,provenance,effective_from,effective_to,"
+    "reference_id,source_url,retrieved_at,policy_version\n"
+)
+FREIGHT_HEADER = (
+    "shipment_id,sku,quantity,weight_kg,volume_m3,goods_value,freight_total,"
+    "currency,occurred_at,allocation_basis,provenance,reference_id,retrieved_at\n"
+)
+
+
+def test_cost_supersede_appends_a_version_and_readback_uses_it(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    first = _cost_preview()
+    first_job = store.save_preview(shop_a, first, request_key=uuid4())
+    _confirm(store, shop_a, first_job, first)
+    correction = preview_sku_cost(
+        (COST_HEADER + "SKU-A1,82,TWD,imported,,,,,,\n").encode(),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.COST_MAPPING,
+        index=support.index(),
+        existing_cost_keys=frozenset({"shop-a/sku-a1|imported_synthetic||"}),
+        supersede=True,
+    )
+    assert correction.state == "READY"
+    job = store.save_preview(shop_a, correction, request_key=uuid4())
+    receipt = _confirm(store, shop_a, job, correction, supersede=True)
+    assert receipt.row_count == 1
+    with connect(owner) as db:
+        rows = db.execute(
+            """SELECT cost_key, version, supersedes_job_id, unit_cost
+            FROM business.r5_sku_costs WHERE shop_id=%s
+             AND cost_key='shop-a/sku-a1|imported_synthetic||'
+            ORDER BY version""",
+            (shop_a,),
+        ).fetchall()
+    assert [item["version"] for item in rows] == [1, 2]
+    assert rows[0]["supersedes_job_id"] is None
+    assert rows[1]["supersedes_job_id"] == first_job.job_id
+    assert rows[1]["unit_cost"] == Decimal("82.00000")
+    records = store.cost_records(shop_a)
+    assert sorted((record.sku_key, record.basis, record.unit_cost) for record in records) == [
+        ("shop-a/sku-a1", "imported_synthetic", "82"),
+        ("shop-a/sku-a1", "reference_rate", "60"),
+        ("shop-a/sku-a2", "manual", "120.5"),
+    ]
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, job, correction)
+    assert caught.value.code == "NOT_CONFIRMABLE"
+
+
+def test_settlement_jobs_cannot_supersede(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    preview = _settlement_preview()
+    job = store.save_preview(shop_a, preview, request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, job, preview, supersede=True)
+    assert caught.value.code == "SUPERSEDE_UNSUPPORTED"
+    assert _count(owner, "r5_settlement_rows", shop_a) == 0
+    assert _count(owner, "r5_import_receipts", shop_a) == 0
+
+
+def test_freight_line_supersede_appends_a_version_and_readback_uses_it(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    first = _freight_preview()
+    first_job = store.save_preview(shop_a, first, request_key=uuid4())
+    _confirm(store, shop_a, first_job, first)
+    correction = preview_freight_batch(
+        (
+            FREIGHT_HEADER + "SHIP-100,SKU-A1,12,2.5,0.01,800,300,TWD,"
+            "2026-10-20T03:00:00Z,quantity,imported,,\n"
+        ).encode(),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=support.index(),
+        existing_freight_keys=frozenset({"SHIP-100|shop-a/sku-a1"}),
+        supersede=True,
+    )
+    assert correction.state == "READY"
+    job = store.save_preview(shop_a, correction, request_key=uuid4())
+    _confirm(store, shop_a, job, correction, supersede=True)
+    with connect(owner) as db:
+        rows = db.execute(
+            """SELECT version, supersedes_job_id, quantity FROM business.r5_freight_lines
+            WHERE shop_id=%s AND freight_key='SHIP-100|shop-a/sku-a1'
+            ORDER BY version""",
+            (shop_a,),
+        ).fetchall()
+    assert [(item["version"], item["quantity"]) for item in rows] == [(1, 10), (2, 12)]
+    assert rows[1]["supersedes_job_id"] == first_job.job_id
+    shipments = store.shipments(shop_a)
+    quantity = shipments[0]
+    assert quantity.shipment_id == "SHIP-100"
+    assert [(line.sku_key, line.quantity) for line in quantity.lines] == [
+        ("shop-a/sku-a1", 12),
+        ("shop-a/sku-a2", 20),
+    ]
+    allocation = compute.allocate_freight(quantity)
+    assert [(line.sku_key, line.amount) for line in allocation.allocations] == [
+        ("shop-a/sku-a1", "112.5"),
+        ("shop-a/sku-a2", "187.5"),
+    ]
+    assert allocation.residual == "0"
+
+    header_change = preview_freight_batch(
+        (
+            FREIGHT_HEADER + "SHIP-100,SKU-A1,12,2.5,0.01,800,999,TWD,"
+            "2026-10-20T03:00:00Z,quantity,imported,,\n"
+        ).encode(),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=support.index(),
+        existing_freight_keys=frozenset({"SHIP-100|shop-a/sku-a1"}),
+        supersede=True,
+    )
+    assert header_change.state == "READY"
+    conflicting = store.save_preview(shop_a, header_change, request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, conflicting, header_change, supersede=True)
+    assert caught.value.code == "LEDGER_CONFLICT"
+    assert _count(owner, "r5_freight_lines", shop_a) == 5
+
+
+def test_reconcile_over_ledger_readback(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    cost = _cost_preview()
+    cost_job = store.save_preview(shop_a, cost, request_key=uuid4())
+    _confirm(store, shop_a, cost_job, cost)
+    settlement = _settlement_preview()
+    settlement_job = store.save_preview(shop_a, settlement, request_key=uuid4())
+    _confirm(store, shop_a, settlement_job, settlement)
+    freight = _freight_preview()
+    freight_job = store.save_preview(shop_a, freight, request_key=uuid4())
+    _confirm(store, shop_a, freight_job, freight)
+    report = compute.reconcile(
+        shop_key="shop-a",
+        period_from=support.PERIOD_FROM,
+        period_to=support.PERIOD_TO,
+        timezone="Asia/Taipei",
+        currency="TWD",
+        lines=settlement.lines,
+        costs=store.cost_records(shop_a),
+        shipments=store.shipments(shop_a),
+    )
+    assert report.state == "PARTIAL"
+    assert report.contribution.known_subtotal == "3500"
+    by_sku = {row.sku_key: row for row in report.rows}
+    assert by_sku["shop-a/sku-a1"].contribution == "327.5"
+    assert by_sku["shop-a/sku-a2"].contribution == "-457.5"
+    assert by_sku["shop-a/sku-a3"].state == "PARTIAL"
+    assert by_sku["shop-a/sku-a3"].cogs is None
+    assert report.unexplained == ("cogs:shop-a/sku-a3",)
+    purchase_locators = [
+        source.locator for source in by_sku["shop-a/sku-a1"].sources if source.component == "cogs"
+    ]
+    assert len(purchase_locators) == 1
+    assert purchase_locators[0].startswith("cost:imported_synthetic:")
+    freight_locators = [
+        source.locator
+        for source in by_sku["shop-a/sku-a1"].sources
+        if source.component == "inbound_freight"
+    ]
+    assert freight_locators == [
+        "freight:SHIP-100:shop-a/sku-a1",
+        "freight:SHIP-101:shop-a/sku-a1",
+    ]
+    assert report.contribution.conflicts[0].reason == "REFERENCE_RATE_HISTORICAL"
