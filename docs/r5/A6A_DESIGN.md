@@ -109,7 +109,7 @@
 | 命令 | 结果 |
 |---|---|
 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | 294 passed / 54 deselected |
-| `COMMERCEOPS_DB_*=<owned> pytest tests/r5 -m integration -q` | 54 passed / 294 deselected（147.53s） |
+| `COMMERCEOPS_DB_*=<owned> pytest tests/r5 -m integration -q` | 54 passed / 294 deselected（143.05s，含新增 8 例） |
 | `pytest tests/r5/backend/test_import_ledger_pg.py -m integration -q` | 8 passed（新增：成本两类流程/幂等/重叠键/跨类请求键/头程分组/同批冲突/ACL+来源绑定） |
 | `pytest tests/test_postgres.py::test_revision_and_schema -q` | 1 passed（head=0028、业务表集合含两张新表） |
 | `uv run --frozen ruff check .` / `ruff format --check .` | 通过 / 1069 files formatted |
