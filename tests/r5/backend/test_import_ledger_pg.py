@@ -8,6 +8,7 @@ import psycopg
 import pytest
 from commerceops.application.r5 import compute
 from commerceops.application.r5 import contracts as dto
+from commerceops.application.r5.identity import IdentityIndex
 from commerceops.application.r5.ledger import (
     preview_freight_batch,
     preview_settlement,
@@ -405,3 +406,62 @@ def test_new_tables_have_least_privilege_and_job_bound_sources(
                     ),
                 ),
             )
+
+
+def _wide_index(count: int) -> IdentityIndex:
+    return IdentityIndex(
+        tuple(
+            dto.ListingRecord(
+                shop_key="shop-a",
+                listing_id=f"L-WIDE{position}",
+                sku=f"SKU-WIDE{position}",
+                title=f"Wide {position}",
+                currency="TWD",
+            )
+            for position in range(count)
+        )
+    )
+
+
+def _wide_rows(positions: range) -> bytes:
+    header = (
+        "shipment_id,sku,quantity,weight_kg,volume_m3,goods_value,freight_total,"
+        "currency,occurred_at,allocation_basis,provenance,reference_id,retrieved_at\n"
+    )
+    rows = "".join(
+        f"SHIP-BIG,SKU-WIDE{position},1,1,0.01,100,30,TWD,"
+        f"2026-10-20T03:00:00Z,quantity,imported,,\n"
+        for position in positions
+    )
+    return (header + rows).encode()
+
+
+def test_shipment_over_100_skus_across_jobs_is_rejected(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    index = _wide_index(101)
+    first = preview_freight_batch(
+        _wide_rows(range(100)),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=index,
+    )
+    assert first.state == "READY"
+    job = store.save_preview(shop_a, first, request_key=uuid4())
+    _confirm(store, shop_a, job, first)
+    second = preview_freight_batch(
+        _wide_rows(range(100, 101)),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=index,
+    )
+    assert second.state == "READY"
+    job2 = store.save_preview(shop_a, second, request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, job2, second)
+    assert caught.value.code == "SHIPMENT_TOO_LARGE"
+    assert _count(owner, "r5_freight_lines", shop_a) == 100

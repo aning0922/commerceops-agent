@@ -228,8 +228,10 @@ class R5LedgerStore:
         """Latest committed version per cost key; old versions stay queryable by version."""
         with connect(self.settings) as db:
             rows = db.execute(
-                """SELECT DISTINCT ON (cost_key) * FROM business.r5_sku_costs
-                WHERE shop_id=%s ORDER BY cost_key, version DESC""",
+                """SELECT DISTINCT ON (c.cost_key) c.* FROM business.r5_sku_costs c
+                JOIN business.r5_import_jobs j ON j.id=c.job_id
+                WHERE c.shop_id=%s AND j.state='COMMITTED'
+                ORDER BY c.cost_key, c.version DESC""",
                 (shop_id,),
             ).fetchall()
         return tuple(_cost_record(row) for row in rows)
@@ -238,8 +240,10 @@ class R5LedgerStore:
         """Latest committed version per freight line, grouped into shipments."""
         with connect(self.settings) as db:
             rows = db.execute(
-                """SELECT DISTINCT ON (freight_key) * FROM business.r5_freight_lines
-                WHERE shop_id=%s ORDER BY freight_key, version DESC""",
+                """SELECT DISTINCT ON (f.freight_key) f.* FROM business.r5_freight_lines f
+                JOIN business.r5_import_jobs j ON j.id=f.job_id
+                WHERE f.shop_id=%s AND j.state='COMMITTED'
+                ORDER BY f.freight_key, f.version DESC""",
                 (shop_id,),
             ).fetchall()
         return ledger.group_shipments(tuple(_freight_line(row) for row in rows))
@@ -387,6 +391,28 @@ def _confirm_freight(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                 (f"r5-freight:{command.shop_id}:{shipment_id}",),
             )
+        # 有效不同 SKU 数（每个 freight_key 取最新版本）与合同 100 行上限对齐；
+        # 仅统计新增 key，supersede 的既有 key 不增加有效行数。
+        count_rows = db.execute(
+            """SELECT shipment_id, count(DISTINCT freight_key) AS total
+            FROM business.r5_freight_lines
+            WHERE shop_id=%s AND shipment_id = ANY(%s)
+            GROUP BY shipment_id""",
+            (command.shop_id, shipment_ids),
+        ).fetchall()
+        stored_counts = {item["shipment_id"]: item["total"] for item in count_rows}
+        new_counts: dict[str, int] = {}
+        for freight_line in preview.lines:
+            if freight_line.freight_key not in existing:
+                new_counts[freight_line.shipment_id] = (
+                    new_counts.get(freight_line.shipment_id, 0) + 1
+                )
+        for shipment_id in shipment_ids:
+            if (
+                stored_counts.get(shipment_id, 0) + new_counts.get(shipment_id, 0)
+                > ledger.MAX_SHIPMENT_SKUS
+            ):
+                raise dto.LedgerRejected("SHIPMENT_TOO_LARGE")
         stored_rows = db.execute(
             """SELECT shipment_id, currency, freight_total, allocation_basis, occurred_at
             FROM business.r5_freight_lines

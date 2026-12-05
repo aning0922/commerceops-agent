@@ -81,6 +81,7 @@ LedgerIssueCode = Literal[
     "PREVIEW_TAMPERED",
     "CONCURRENT_CONFLICT",
     "KIND_MISMATCH",
+    "SHIPMENT_TOO_LARGE",
 ]
 SettlementIssueCode = Literal[
     "EMPTY_DATA",
@@ -142,6 +143,7 @@ FreightIssueCode = Literal[
     "INVALID_PROVENANCE",
     "MANUAL_FIELDS_MISSING",
     "SHIPMENT_CONFLICT",
+    "SHIPMENT_TOO_LARGE",
     "DUPLICATE_FREIGHT_LINE",
     "FREIGHT_LINE_EXISTS",
 ]

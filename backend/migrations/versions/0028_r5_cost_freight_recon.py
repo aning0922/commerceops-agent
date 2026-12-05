@@ -239,15 +239,6 @@ DO $$ BEGIN IF to_regrole('commerceops_app') IS NOT NULL THEN
 END IF; END $$;
 """
 
-DOWN = r"""
-DROP TRIGGER IF EXISTS r5_freight_batch_commit ON business.r5_import_receipts;
-DROP TABLE business.r5_freight_lines;
-DROP TABLE business.r5_sku_costs;
-DROP FUNCTION business.r5_freight_batch_commit_guard();
-DROP FUNCTION business.r5_freight_guard();
-DROP FUNCTION business.r5_cost_guard();
-"""
-
 
 def upgrade() -> None:
     op.execute(KINDS)
@@ -258,4 +249,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # 沿用 0027 的 destructive-disabled 策略：不提供 DOWN SQL，恢复走已验证备份。
     raise RuntimeError("destructive downgrade disabled; restore verified backup")

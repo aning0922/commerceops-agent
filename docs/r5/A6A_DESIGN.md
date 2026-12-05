@@ -34,12 +34,22 @@
   与 `imported_synthetic/synthetic` 置于同层（人工实绩与导入实绩同权），同层多值不同金额仍是
   显式 `EQUAL_PRIORITY` 冲突 → `PARTIAL`，不静默取值。Agent 侧 `BASIS_TO_SOURCE` 映射
   `manual → internal_runtime`（合法的既有 `ProvenanceKind`）。
+- **`CostRecord.basis` 有意收窄**为 `CostRecordBasis = imported_synthetic | reference_rate | manual`
+  （原为全部 `Basis`）。调用方核查：仓内 `CostRecord` 生产者只有 ledger store 读回与 golden/测试
+  夹具，均只产出这三个值（fixtures 的 costs CSV 也仅 `imported_synthetic`/`reference_rate`），
+  无 `synthetic`/`allocated` 生产者；收窄使台账行不可能冒用 `synthetic`（该值要求 golden
+  fixture 身份）或 `allocated`（分摊派生值）。若未来出现合法生产者，需连同来源绑定一起扩回。
 - 新预览合同：`SkuCostPreview`、`FreightBatchPreview`；`SettlementPreview` 仅新增带默认值的
   `kind` 字段（旧 canonical preview 仍可解析，settlement digest 材料未变）。
 - 新预览 issue 码：成本 `INVALID_PROVENANCE/INVALID_DATE/EFFECTIVE_WINDOW_*/REFERENCE_FIELDS_MISSING/
   MANUAL_FIELDS_MISSING/HISTORICAL_WINDOW_FORBIDDEN/DUPLICATE_COST_KEY/COST_KEY_EXISTS`；
   头程 `INVALID_SHIPMENT_ID/INVALID_MODE/SHIPMENT_CONFLICT/DUPLICATE_FREIGHT_LINE/FREIGHT_LINE_EXISTS` 等。
-- `LedgerIssueCode` 新增 `KIND_MISMATCH`；确认策略复用 `DUPLICATE_LEDGER_ROW` / `LEDGER_CONFLICT`。
+- `LedgerIssueCode` 新增 `KIND_MISMATCH` 与 `SHIPMENT_TOO_LARGE`；确认策略复用
+  `DUPLICATE_LEDGER_ROW` / `LEDGER_CONFLICT`。两个“kind”错误码语义不同：
+  - `IDEMPOTENCY_CONFLICT`：`save_preview` 复用同一 `(shop_id, request_key)` 但 `job_digest`
+    或 `kind` 与既有 job 不同（同请求键异内容/换 kind 的实际返回码）；
+  - `KIND_MISMATCH`：仅用于确认时 DB 行 `kind` 与 canonical preview 的 `kind` 不符（篡改/未知
+    kind 行），或行 kind 不在三类之内。
 
 ## 3. 导入语义（`application/r5/ledger.py`）
 
@@ -63,9 +73,13 @@
   `r5-freight-1`）与映射/表头/行/问题；settlement 材料保持不变以兼容旧任务。
 - 确认策略：`confirm_cost_policy` / `confirm_freight_policy` 与既有 `confirm_policy` 共用
   状态/摘要/期限/重复文件检查，再做本类行键重复与重叠检查。
-- 并发：`_confirm_freight` 在跨任务批次一致性预检前，按 `r5-freight:<shop>:<shipment>` 获取
-  `pg_advisory_xact_lock`（与仓库既有 advisory lock 用法一致），使同一批次的并发确认串行；
-  否则两个不同 SKU 的追加导入可能各自通过预检。延迟触发器仍是最终兜底。
+- 并发：`store.py` 的 `_confirm_freight` 在跨任务批次一致性预检前，按
+  `r5-freight:<shop>:<shipment>` 获取 `pg_advisory_xact_lock`（与仓库既有 advisory lock 用法一致），
+  使同一批次的并发确认串行；否则两个不同 SKU 的追加导入可能各自通过预检。延迟触发器仍是最终兜底。
+- 单 shipment 有效不同 SKU 数上限 100（`ledger.MAX_SHIPMENT_SKUS`），与
+  `ShipmentRecord.lines` / `FreightAllocation.allocations` 的 100 行上限对齐：预览阶段超限报
+  `SHIPMENT_TOO_LARGE`，确认阶段（跨 job 累计，只计新增 key）拒绝 `SHIPMENT_TOO_LARGE`，
+  `group_shipments` 对坏 DB 状态抛同一领域错误而不是 pydantic `ValidationError`。
 
 ## 4. 持久化（`application/r5/store.py` + 0028）
 

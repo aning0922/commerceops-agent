@@ -6,6 +6,7 @@ from decimal import Decimal
 import pytest
 from commerceops.application.r5 import compute
 from commerceops.application.r5 import contracts as dto
+from commerceops.application.r5.identity import IdentityIndex
 from commerceops.application.r5.ledger import group_shipments, preview_freight_batch
 
 from tests.r5.backend import support, xlsx_support
@@ -15,6 +16,30 @@ HEADER = (
     "shipment_id,sku,quantity,weight_kg,volume_m3,goods_value,freight_total,"
     "currency,occurred_at,allocation_basis,provenance,reference_id,retrieved_at\n"
 )
+
+
+def _wide_index(count: int) -> IdentityIndex:
+    return IdentityIndex(
+        tuple(
+            dto.ListingRecord(
+                shop_key="shop-a",
+                listing_id=f"L-WIDE{position}",
+                sku=f"SKU-WIDE{position}",
+                title=f"Wide {position}",
+                currency="TWD",
+            )
+            for position in range(count)
+        )
+    )
+
+
+def _wide_rows(positions: range) -> bytes:
+    rows = "".join(
+        f"SHIP-BIG,SKU-WIDE{position},1,1,0.01,100,30,TWD,"
+        f"2026-10-20T03:00:00Z,quantity,imported,,\n"
+        for position in positions
+    )
+    return (HEADER + rows).encode()
 
 
 def _preview(
@@ -219,3 +244,56 @@ def test_freight_manual_source_carries_entry_time() -> None:
     line = _preview(support.freight_import()).lines[3]
     assert line.source_ref.retrieved_at == datetime(2026, 10, 23, tzinfo=UTC)
     assert line.occurred_at == datetime(2026, 10, 22, 3, tzinfo=UTC)
+
+
+def test_shipment_with_more_than_100_skus_is_rejected_at_preview() -> None:
+    index = _wide_index(101)
+    control = preview_freight_batch(
+        _wide_rows(range(100)),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=index,
+    )
+    assert control.state == "READY" and len(control.lines) == 100
+    preview = preview_freight_batch(
+        _wide_rows(range(101)),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=index,
+    )
+    assert preview.state == "INVALID" and preview.lines == ()
+    assert [issue.code for issue in preview.issues] == ["SHIPMENT_TOO_LARGE"]
+
+
+def _wide_line(position: int) -> dto.FreightBatchLine:
+    sku_key = f"shop-a/sku-wide{position}"
+    return dto.FreightBatchLine(
+        row=position + 2,
+        shop_key="shop-a",
+        sku=f"SKU-WIDE{position}",
+        sku_key=sku_key,
+        shipment_id="SHIP-BIG",
+        quantity=1,
+        weight_kg="1",
+        volume_m3="0.01",
+        goods_value="100",
+        freight_total="30",
+        currency="TWD",
+        allocation_basis="quantity",
+        provenance="imported",
+        occurred_at=datetime(2026, 10, 20, 3, tzinfo=UTC),
+        freight_key=f"SHIP-BIG|{sku_key}",
+        source_ref=dto.CostSourceRef(
+            kind="imported_synthetic", row=position + 2, file_digest="a" * 64
+        ),
+    )
+
+
+def test_group_shipments_rejects_more_than_100_skus_with_a_domain_error() -> None:
+    control = group_shipments(tuple(_wide_line(position) for position in range(100)))
+    assert len(control) == 1 and len(control[0].lines) == 100
+    with pytest.raises(dto.LedgerRejected) as caught:
+        group_shipments(tuple(_wide_line(position) for position in range(101)))
+    assert caught.value.code == "SHIPMENT_TOO_LARGE"

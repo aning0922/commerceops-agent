@@ -18,6 +18,10 @@ from commerceops.application.v41.imports import FileRejected, parse_file
 from commerceops.domain.commerce_values import facts_hash
 
 MAX_ISSUES = 100
+# 与 ShipmentRecord.lines / FreightAllocation.allocations 的 100 行上限对齐：
+# 一个 shipment 的“有效不同 SKU 数”（最新版本）超过 100 时，读回/分摊会触发合同拒绝，
+# 所以在预览、确认与纯分组三处都显式拒绝，而不是让 pydantic 在事后抛 ValidationError。
+MAX_SHIPMENT_SKUS = 100
 FEE_CODES = frozenset({"sale", "refund", "commission", "fulfillment"})
 FREIGHT_MODES = frozenset({"quantity", "billed_weight", "billed_volume", "value"})
 COST_PROVENANCE = frozenset({"imported", "reference", "manual"})
@@ -927,6 +931,7 @@ def preview_freight_batch(
     lines: list[dto.FreightBatchLine] = []
     seen: set[str] = set()
     groups: dict[str, tuple[str, str, str, datetime]] = {}
+    shipment_counts: dict[str, int] = {}
     for number, row in enumerate(table.rows, start=2):
         if len(row) != len(table.headers):
             report(number, ReportedIssue(None, "INVALID_ROW_WIDTH"))
@@ -970,6 +975,11 @@ def preview_freight_batch(
         if line.freight_key in existing_freight_keys:
             report(number, ReportedIssue(mapping.sku, "FREIGHT_LINE_EXISTS"))
             continue
+        shipment_lines = shipment_counts.get(line.shipment_id, 0)
+        if shipment_lines >= MAX_SHIPMENT_SKUS:
+            report(number, ReportedIssue(mapping.shipment_id, "SHIPMENT_TOO_LARGE"))
+            continue
+        shipment_counts[line.shipment_id] = shipment_lines + 1
         seen.add(line.freight_key)
         lines.append(line)
     ready = issue_count == 0
@@ -1185,6 +1195,8 @@ def group_shipments(lines: Sequence[dto.FreightBatchLine]) -> tuple[dto.Shipment
     records: list[dto.ShipmentRecord] = []
     for shipment_id in sorted(grouped):
         entries = grouped[shipment_id]
+        if len({entry.sku_key for entry in entries}) > MAX_SHIPMENT_SKUS:
+            raise dto.LedgerRejected("SHIPMENT_TOO_LARGE")
         first = entries[0]
         signature = (first.currency, first.freight_total, first.allocation_basis, first.occurred_at)
         if any(
