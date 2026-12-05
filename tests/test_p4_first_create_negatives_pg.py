@@ -437,9 +437,11 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                     "business.r5_action_confirmations",
                     "business.r5_action_drafts",
                     "business.r5_action_evidence",
+                    "business.r5_freight_lines",
                     "business.r5_import_jobs",
                     "business.r5_import_receipts",
                     "business.r5_settlement_rows",
+                    "business.r5_sku_costs",
                 }
                 assert {key: current[key] for key in before} == before
                 assert current["business.p3_template_results"][0] == 0
@@ -474,9 +476,11 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                         "r5_action_confirmations",
                         "r5_action_drafts",
                         "r5_action_evidence",
+                        "r5_freight_lines",
                         "r5_import_jobs",
                         "r5_import_receipts",
                         "r5_settlement_rows",
+                        "r5_sku_costs",
                         "v4_demo_fixture_versions",
                         "v4_demo_tenants",
                         "v4_demo_shops",
@@ -569,7 +573,7 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                 with connect(owner) as db:
                     assert db.execute(
                         "SELECT version_num FROM business.alembic_version"
-                    ).fetchone() == {"version_num": "0027_r5_actions"}
+                    ).fetchone() == {"version_num": "0028_r5_cost_freight_recon"}
                 emit(
                     "c0_migration_preserved",
                     source_sha="d97c6ae8007eb5b69024e514210860f42359673d",
@@ -579,7 +583,7 @@ def test_forward_0012_upgrade_preserves_original_c0_rows_and_checkpoint_bytes(
                     new_tables_empty=43,
                     original_all_bytes_equal=True,
                     first_create_head="0013_p4_first_create",
-                    current_head="0027_r5_actions",
+                    current_head="0028_r5_cost_freight_recon",
                     current_grants_verified=True,
                 )
             except BaseException as error:

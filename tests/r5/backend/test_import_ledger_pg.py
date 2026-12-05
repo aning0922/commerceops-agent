@@ -1,0 +1,407 @@
+"""A6a owned PG：两类新导入的统一 preview→confirm→回执、幂等、来源绑定与核算衔接。"""
+
+from collections.abc import Iterator
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+import psycopg
+import pytest
+from commerceops.application.r5 import compute
+from commerceops.application.r5 import contracts as dto
+from commerceops.application.r5.ledger import (
+    preview_freight_batch,
+    preview_settlement,
+    preview_sku_cost,
+)
+from commerceops.application.r5.store import R5LedgerStore
+from commerceops.entrypoints.database import migrate
+from commerceops.infrastructure.database import DatabaseSettings, connect
+from psycopg import sql
+from psycopg.types.json import Jsonb
+
+from tests.r5.backend import support
+
+pytestmark = pytest.mark.integration
+APP = "commerceops_app"
+
+
+@pytest.fixture
+def database() -> Iterator[tuple[DatabaseSettings, UUID, UUID, UUID]]:
+    base = DatabaseSettings()
+    name = "r5_a6_" + uuid4().hex
+    owner = base.model_copy(update={"name": name})
+    with psycopg.connect(**base.kwargs(), autocommit=True) as admin:
+        admin.execute(
+            f"DO $$ BEGIN IF to_regrole('{APP}') IS NULL "
+            f"THEN CREATE ROLE {APP} NOLOGIN; END IF; END $$"
+        )
+        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        try:
+            migrate(owner)
+            organization, shop_a, shop_b = uuid4(), uuid4(), uuid4()
+            with connect(owner) as db:
+                db.execute("GRANT USAGE ON SCHEMA business TO commerceops_app")
+                db.execute(
+                    """INSERT INTO business.organizations
+                    (id,name,feishu_app_id,feishu_tenant_key) VALUES (%s,%s,%s,%s)""",
+                    (organization, "R5 A6a fixture", str(uuid4()), str(uuid4())),
+                )
+                for shop, currency in ((shop_a, "TWD"), (shop_b, "CNY")):
+                    db.execute(
+                        """INSERT INTO business.shops
+                        (id,organization_id,adapter_kind,external_shop_key,timezone,
+                         currency,config_ref,environment)
+                        VALUES (%s,%s,'mock',%s,'Asia/Taipei',%s,'r5_fixture','test')""",
+                        (shop, organization, str(uuid4()), currency),
+                    )
+            yield owner, organization, shop_a, shop_b
+        finally:
+            admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def _cost_preview(
+    data: bytes | None = None, existing: frozenset[str] = frozenset()
+) -> dto.SkuCostPreview:
+    return preview_sku_cost(
+        data if data is not None else support.cost_import(),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.COST_MAPPING,
+        index=support.index(),
+        existing_cost_keys=existing,
+    )
+
+
+def _freight_preview(
+    data: bytes | None = None, existing: frozenset[str] = frozenset()
+) -> dto.FreightBatchPreview:
+    return preview_freight_batch(
+        data if data is not None else support.freight_import(),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=support.index(),
+        existing_freight_keys=existing,
+    )
+
+
+def _settlement_preview() -> dto.SettlementPreview:
+    return preview_settlement(
+        support.settlement("shop-a-2026-10.csv"),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.MAPPING,
+        index=support.index(),
+    )
+
+
+def _confirm(
+    store: R5LedgerStore,
+    shop: UUID,
+    job: dto.StoredJobRef,
+    preview: dto.ImportPreview,
+    request_key: UUID | None = None,
+) -> dto.LedgerImportReceipt:
+    return store.confirm(
+        dto.ConfirmLedgerImport(
+            shop_id=shop,
+            request_key=request_key or uuid4(),
+            job_id=job.job_id,
+            expected_job_digest=preview.job_digest,
+        )
+    )
+
+
+def _count(owner: DatabaseSettings, table: str, shop: UUID) -> int:
+    with connect(owner) as db:
+        row = db.execute(
+            sql.SQL("SELECT count(*) AS n FROM business.{} WHERE shop_id=%s").format(
+                sql.Identifier(table)
+            ),
+            (shop,),
+        ).fetchone()
+    assert row is not None
+    return int(row["n"])
+
+
+def test_sku_cost_pipeline_readback_and_contribution(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    preview = _cost_preview()
+    job = store.save_preview(shop_a, preview, request_key=uuid4())
+    assert job.state == "READY" and job.row_count == 3
+    request_key = uuid4()
+    receipt = _confirm(store, shop_a, job, preview, request_key)
+    assert receipt.row_count == 3
+    replay = _confirm(store, shop_a, job, preview, request_key)
+    assert replay.receipt_id == receipt.receipt_id
+    assert store.lookup(shop_a, request_key).status == "COMMITTED"
+    with connect(owner) as db:
+        head = db.execute("SELECT version_num FROM business.alembic_version").fetchone()
+        rows = db.execute(
+            """SELECT row_number, sku_key, unit_cost, provenance, basis, cost_key,
+            effective_from, effective_to, source_ref FROM business.r5_sku_costs
+            WHERE shop_id=%s ORDER BY row_number""",
+            (shop_a,),
+        ).fetchall()
+    assert head == {"version_num": "0028_r5_cost_freight_recon"}
+    assert len(rows) == 3
+    imported, reference, manual = rows
+    assert imported["provenance"] == "imported"
+    assert imported["basis"] == "imported_synthetic"
+    assert imported["cost_key"] == "shop-a/sku-a1|imported_synthetic||"
+    assert imported["unit_cost"] == Decimal("80.00000")
+    assert imported["source_ref"]["job_id"] == str(job.job_id)
+    assert imported["source_ref"]["row"] == imported["row_number"]
+    assert imported["effective_from"] is None
+    assert reference["effective_from"].isoformat() == "2026-01-01"
+    assert reference["source_ref"]["reference_id"] == "RATE-A1-PURCHASE"
+    assert manual["provenance"] == "manual"
+    assert manual["source_ref"]["reference_id"] == "MAN-A2-2026-10"
+    records = store.cost_records(shop_a)
+    assert {(record.sku_key, record.basis, record.unit_cost) for record in records} == {
+        ("shop-a/sku-a1", "imported_synthetic", "80"),
+        ("shop-a/sku-a1", "reference_rate", "60"),
+        ("shop-a/sku-a2", "manual", "120.5"),
+    }
+
+    settlement = _settlement_preview()
+    settlement_job = store.save_preview(shop_a, settlement, request_key=uuid4())
+    _confirm(store, shop_a, settlement_job, settlement)
+    freight = _freight_preview()
+    freight_job = store.save_preview(shop_a, freight, request_key=uuid4())
+    _confirm(store, shop_a, freight_job, freight)
+    shipments = store.shipments(shop_a)
+    assert [shipment.shipment_id for shipment in shipments] == ["SHIP-100", "SHIP-101"]
+    allocations = tuple(compute.allocate_freight(shipment) for shipment in shipments)
+    result = compute.contribution(
+        shop_key="shop-a",
+        period_from=support.PERIOD_FROM,
+        period_to=support.PERIOD_TO,
+        timezone="Asia/Taipei",
+        currency="TWD",
+        lines=settlement.lines,
+        costs=store.cost_records(shop_a),
+        allocations=allocations,
+    )
+    assert result.completeness == "PARTIAL"
+    assert result.contribution is None and result.cogs is None
+    assert result.unknown_components == ("cogs:shop-a/sku-a3",)
+    assert (result.net_sales, result.marketplace_fees) == ("4250", "150")
+    assert result.inbound_freight_allocated == "600"
+    assert result.known_subtotal == "3500"
+    assert {entry.kind: entry.count for entry in result.provenance_summary} == {
+        "allocated": 4,
+        "imported_synthetic": 1,
+        "manual": 1,
+        "settlement_row": 2,
+    }
+    assert [
+        (conflict.sku_key, conflict.reason, conflict.ignored_basis) for conflict in result.conflicts
+    ] == [("shop-a/sku-a1", "REFERENCE_RATE_HISTORICAL", "reference_rate")]
+
+
+def test_duplicate_cost_file_is_blocked(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    preview = _cost_preview()
+    job = store.save_preview(shop_a, preview, request_key=uuid4())
+    _confirm(store, shop_a, job, preview)
+    second = store.save_preview(shop_a, _cost_preview(), request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, second, preview)
+    assert caught.value.code == "DUPLICATE_IMPORT"
+    assert _count(owner, "r5_sku_costs", shop_a) == 3
+    assert _count(owner, "r5_import_receipts", shop_a) == 1
+    state = store.job(second.job_id)
+    assert state is not None and state.state == "READY"
+
+
+def test_overlapping_cost_key_is_rejected_atomically(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    preview = _cost_preview()
+    job = store.save_preview(shop_a, preview, request_key=uuid4())
+    _confirm(store, shop_a, job, preview)
+    overlap = _cost_preview(
+        b"sku,unit_cost,currency,provenance,effective_from,effective_to,"
+        b"reference_id,source_url,retrieved_at,policy_version\n"
+        b"SKU-A1,85,TWD,imported,,,,,,\n"
+        b"SKU-SHARED,60,TWD,imported,,,,,,\n"
+    )
+    assert overlap.state == "READY"
+    second = store.save_preview(shop_a, overlap, request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, second, overlap)
+    assert caught.value.code == "LEDGER_CONFLICT"
+    assert _count(owner, "r5_sku_costs", shop_a) == 3
+    assert _count(owner, "r5_import_receipts", shop_a) == 1
+
+
+def test_same_request_key_with_different_kind_conflicts(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    cost = _cost_preview()
+    cost_job = store.save_preview(shop_a, cost, request_key=uuid4())
+    request_key = uuid4()
+    _confirm(store, shop_a, cost_job, cost, request_key)
+    freight = _freight_preview()
+    freight_job = store.save_preview(shop_a, freight, request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, freight_job, freight, request_key)
+    assert caught.value.code == "IDEMPOTENCY_CONFLICT"
+    assert _count(owner, "r5_freight_lines", shop_a) == 0
+
+
+def test_freight_pipeline_grouping_and_replay(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    preview = _freight_preview()
+    job = store.save_preview(shop_a, preview, request_key=uuid4())
+    receipt = _confirm(store, shop_a, job, preview)
+    assert receipt.row_count == 4
+    with connect(owner) as db:
+        rows = db.execute(
+            """SELECT row_number, shipment_id, freight_key, provenance, source_ref
+            FROM business.r5_freight_lines WHERE shop_id=%s ORDER BY row_number""",
+            (shop_a,),
+        ).fetchall()
+    assert len(rows) == 4
+    assert rows[0]["freight_key"] == "SHIP-100|shop-a/sku-a1"
+    assert rows[0]["source_ref"]["job_id"] == str(job.job_id)
+    assert rows[3]["provenance"] == "manual"
+    assert rows[3]["source_ref"]["reference_id"] == "MAN-SHIP-101"
+    shipments = store.shipments(shop_a)
+    assert [shipment.shipment_id for shipment in shipments] == ["SHIP-100", "SHIP-101"]
+    allocations = [compute.allocate_freight(shipment) for shipment in shipments]
+    assert [(line.sku_key, line.amount) for line in allocations[0].allocations] == [
+        ("shop-a/sku-a1", "100"),
+        ("shop-a/sku-a2", "200"),
+    ]
+    assert [(line.sku_key, line.amount) for line in allocations[1].allocations] == [
+        ("shop-a/sku-a1", "112.5"),
+        ("shop-a/sku-a2", "187.5"),
+    ]
+    assert all(allocation.residual == "0" for allocation in allocations)
+
+
+def test_duplicate_freight_file_and_changed_line_are_blocked(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    preview = _freight_preview()
+    job = store.save_preview(shop_a, preview, request_key=uuid4())
+    _confirm(store, shop_a, job, preview)
+    second = store.save_preview(shop_a, _freight_preview(), request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, second, preview)
+    assert caught.value.code == "DUPLICATE_IMPORT"
+    changed = _freight_preview(
+        b"shipment_id,sku,quantity,weight_kg,volume_m3,goods_value,freight_total,"
+        b"currency,occurred_at,allocation_basis,provenance,reference_id,retrieved_at\n"
+        b"SHIP-100,SKU-A1,10,2.5,0.01,800,999,TWD,2026-10-20T03:00:00Z,"
+        b"quantity,imported,,\n"
+    )
+    assert changed.state == "READY"
+    third = store.save_preview(shop_a, changed, request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, third, changed)
+    assert caught.value.code == "LEDGER_CONFLICT"
+    assert _count(owner, "r5_freight_lines", shop_a) == 4
+    assert _count(owner, "r5_import_receipts", shop_a) == 1
+
+
+def test_shipment_group_conflict_across_jobs_is_blocked(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    preview = _freight_preview()
+    job = store.save_preview(shop_a, preview, request_key=uuid4())
+    _confirm(store, shop_a, job, preview)
+    extra_sku = _freight_preview(
+        b"shipment_id,sku,quantity,weight_kg,volume_m3,goods_value,freight_total,"
+        b"currency,occurred_at,allocation_basis,provenance,reference_id,retrieved_at\n"
+        b"SHIP-100,SKU-SHARED,5,1,0.01,100,300,TWD,2026-10-20T03:00:00Z,"
+        b"quantity,imported,,\n"
+    )
+    assert extra_sku.state == "READY"
+    second = store.save_preview(shop_a, extra_sku, request_key=uuid4())
+    _confirm(store, shop_a, second, extra_sku)
+    assert _count(owner, "r5_freight_lines", shop_a) == 5
+
+    conflicting = _freight_preview(
+        b"shipment_id,sku,quantity,weight_kg,volume_m3,goods_value,freight_total,"
+        b"currency,occurred_at,allocation_basis,provenance,reference_id,retrieved_at\n"
+        b"SHIP-100,SKU-SHARED,5,1,0.01,100,999,TWD,2026-10-20T03:00:00Z,"
+        b"quantity,imported,,\n"
+    )
+    third = store.save_preview(shop_a, conflicting, request_key=uuid4())
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _confirm(store, shop_a, third, conflicting)
+    assert caught.value.code == "LEDGER_CONFLICT"
+    assert _count(owner, "r5_freight_lines", shop_a) == 5
+
+
+def test_new_tables_have_least_privilege_and_job_bound_sources(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, organization, shop_a, _ = database
+    with connect(owner) as db:
+        for table in ("r5_sku_costs", "r5_freight_lines"):
+            for privilege, allowed in (
+                ("SELECT", True),
+                ("INSERT", True),
+                ("UPDATE", False),
+                ("DELETE", False),
+                ("TRUNCATE", False),
+            ):
+                assert db.execute(
+                    "SELECT has_table_privilege(%s,%s,%s) AS allowed",
+                    (APP, "business." + table, privilege),
+                ).fetchone() == {"allowed": allowed}
+        job_id = uuid4()
+        file_digest = uuid4().hex + uuid4().hex
+        job_digest = uuid4().hex + uuid4().hex
+        db.execute(
+            """INSERT INTO business.r5_import_jobs
+            (id,organization_id,shop_id,preview_key,kind,file_digest,job_digest,state,
+             row_count,issue_count,canonical_preview,expires_at)
+            VALUES (%s,%s,%s,%s,'sku_cost',%s,%s,'READY',1,0,'{}',
+             clock_timestamp() + interval '10 minutes')""",
+            (job_id, organization, shop_a, uuid4(), file_digest, job_digest),
+        )
+    with connect(owner) as db:
+        db.execute("SET ROLE commerceops_app")
+        with pytest.raises(psycopg.errors.CheckViolation):
+            db.execute(
+                """INSERT INTO business.r5_sku_costs
+                (job_id,row_number,organization_id,shop_id,sku,sku_key,unit_cost,currency,
+                 provenance,basis,cost_key,source_ref)
+                VALUES (%s,2,%s,%s,'SKU-A1','shop-a/sku-a1',80,'TWD','imported',
+                 'imported_synthetic','shop-a/sku-a1|imported_synthetic||',%s)""",
+                (
+                    job_id,
+                    organization,
+                    shop_a,
+                    Jsonb(
+                        {
+                            "kind": "imported_synthetic",
+                            "job_id": str(uuid4()),
+                            "file_digest": file_digest,
+                            "row": 2,
+                        }
+                    ),
+                ),
+            )

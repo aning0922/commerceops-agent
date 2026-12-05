@@ -440,6 +440,7 @@ def restore(demo: DemoPG, target: Subject, *, unknown: bool) -> None:
             dict(version_num="0025_v41_catalog_operations"),
             dict(version_num="0026_r5_ledger"),
             dict(version_num="0027_r5_actions"),
+            dict(version_num="0028_r5_cost_freight_recon"),
         )
         assert db.execute("SHOW session_replication_role").fetchone() == dict(
             session_replication_role="origin"

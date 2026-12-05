@@ -16,6 +16,7 @@ TIER = {
     "settlement_row": 3,
     "imported_synthetic": 2,
     "synthetic": 2,
+    "manual": 2,
     "reference_rate": 1,
     "allocated": 2,
 }
@@ -362,6 +363,7 @@ def contribution(
     # 分量级已知小计：未知分量整项剔除（不混入部分已知成本/费用）。
     known_subtotal = net_sales - (Decimal(0) if unknown else known_cogs) - fees - freight
     counts: dict[str, int] = {"settlement_row": 0, "imported_synthetic": 0, "synthetic": 0}
+    counts["manual"] = 0
     counts["reference_rate"] = 0
     counts["allocated"] = 0
     for ref in cost_basis_refs:

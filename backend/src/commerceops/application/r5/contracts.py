@@ -43,10 +43,15 @@ Basis = Literal[
     "synthetic",
     "reference_rate",
     "allocated",
+    "manual",
 ]
 CostKind = Literal["purchase", "freight", "marketplace_fee", "advertising", "other"]
 FreightMode = Literal["quantity", "billed_weight", "billed_volume", "value"]
 Completeness = Literal["COMPLETE", "PARTIAL"]
+ImportKind = Literal["settlement_transactions", "sku_cost", "freight_batch"]
+Provenance = Literal["imported", "reference", "manual"]
+FreightProvenance = Literal["imported", "manual"]
+CostRecordBasis = Literal["imported_synthetic", "reference_rate", "manual"]
 IdentityIssueCode = Literal[
     "DUPLICATE_LISTING",
     "CURRENCY_CONFLICT",
@@ -75,6 +80,7 @@ LedgerIssueCode = Literal[
     "INVALID_TIMEZONE",
     "PREVIEW_TAMPERED",
     "CONCURRENT_CONFLICT",
+    "KIND_MISMATCH",
 ]
 SettlementIssueCode = Literal[
     "EMPTY_DATA",
@@ -94,6 +100,50 @@ SettlementIssueCode = Literal[
     "CROSS_SHOP_SKU",
     "DUPLICATE_LEDGER_KEY",
     "LEDGER_KEY_EXISTS",
+]
+SkuCostIssueCode = Literal[
+    "EMPTY_DATA",
+    "FILE_REJECTED",
+    "INVALID_ROW_WIDTH",
+    "MAPPING_REQUIRED",
+    "MAPPING_COLUMN_MISSING",
+    "FORMULA_REJECTED",
+    "INVALID_SKU",
+    "UNKNOWN_SKU",
+    "CROSS_SHOP_SKU",
+    "INVALID_AMOUNT",
+    "CURRENCY_MISMATCH",
+    "INVALID_PROVENANCE",
+    "INVALID_DATE",
+    "EFFECTIVE_WINDOW_INCOMPLETE",
+    "EFFECTIVE_WINDOW_ORDER",
+    "REFERENCE_FIELDS_MISSING",
+    "MANUAL_FIELDS_MISSING",
+    "HISTORICAL_WINDOW_FORBIDDEN",
+    "DUPLICATE_COST_KEY",
+    "COST_KEY_EXISTS",
+]
+FreightIssueCode = Literal[
+    "EMPTY_DATA",
+    "FILE_REJECTED",
+    "INVALID_ROW_WIDTH",
+    "MAPPING_REQUIRED",
+    "MAPPING_COLUMN_MISSING",
+    "FORMULA_REJECTED",
+    "INVALID_SHIPMENT_ID",
+    "INVALID_SKU",
+    "UNKNOWN_SKU",
+    "CROSS_SHOP_SKU",
+    "INVALID_QUANTITY",
+    "INVALID_AMOUNT",
+    "CURRENCY_MISMATCH",
+    "INVALID_TIMESTAMP",
+    "INVALID_MODE",
+    "INVALID_PROVENANCE",
+    "MANUAL_FIELDS_MISSING",
+    "SHIPMENT_CONFLICT",
+    "DUPLICATE_FREIGHT_LINE",
+    "FREIGHT_LINE_EXISTS",
 ]
 UNKNOWN_COMPONENT_PATTERN = re.compile(
     r"^(net_sales|marketplace_fees|inbound_freight|cogs:[a-z0-9-]{1,32}/[a-z0-9][a-z0-9_.-]{0,63})$"
@@ -117,6 +167,26 @@ def render_amount(value: Decimal) -> str:
     if AMOUNT_PATTERN.fullmatch(text) is None:
         raise ValueError("AMOUNT_PRECISION")
     return text
+
+
+def basis_for_provenance(provenance: Provenance) -> CostRecordBasis:
+    if provenance == "imported":
+        return "imported_synthetic"
+    if provenance == "reference":
+        return "reference_rate"
+    return "manual"
+
+
+def cost_key_for(
+    sku_key: str, basis: str, effective_from: date | None, effective_to: date | None
+) -> str:
+    start = effective_from.isoformat() if effective_from is not None else ""
+    end = effective_to.isoformat() if effective_to is not None else ""
+    return f"{sku_key}|{basis}|{start}|{end}"
+
+
+def freight_key_for(shipment_id: str, sku_key: str) -> str:
+    return f"{shipment_id}|{sku_key}"
 
 
 class IdentityRejected(ValueError):
@@ -237,6 +307,9 @@ class CostSourceRef(Contract):
                 or self.policy_version is None
             ):
                 raise ValueError("REFERENCE_RATE_FIELDS")
+        elif self.kind == "manual":
+            if self.reference_id is None or self.retrieved_at is None:
+                raise ValueError("MANUAL_REF_FIELDS")
         elif self.kind == "allocated":
             if self.shipment_id is None:
                 raise ValueError("ALLOCATED_REF_INCOMPLETE")
@@ -282,6 +355,7 @@ class SettlementIssue(Contract):
 
 
 class SettlementPreview(Contract):
+    kind: Literal["settlement_transactions"] = "settlement_transactions"
     shop_key: ShopKey
     state: Literal["DISCOVERED", "READY", "INVALID"]
     file_digest: Digest
@@ -310,6 +384,209 @@ class SettlementPreview(Contract):
         if self.issue_count != len(self.issues) and self.issue_count <= 100:
             raise ValueError("PREVIEW_ISSUE_COUNT")
         return self
+
+
+class SkuCostColumnMapping(Contract):
+    sku: ColumnName
+    unit_cost: ColumnName
+    currency: ColumnName
+    provenance: ColumnName
+    effective_from: ColumnName | None = None
+    effective_to: ColumnName | None = None
+    reference_id: ColumnName | None = None
+    source_url: ColumnName | None = None
+    retrieved_at: ColumnName | None = None
+    policy_version: ColumnName | None = None
+
+    @model_validator(mode="after")
+    def unique_columns(self) -> Self:
+        columns = [value for value in self.model_dump().values() if value is not None]
+        if len(columns) != len(set(columns)):
+            raise ValueError("DUPLICATE_MAPPING")
+        return self
+
+
+class SkuCostIssue(Contract):
+    row: Counter
+    column: ColumnName | None
+    code: SkuCostIssueCode
+    detail: Annotated[str, Field(max_length=120)] | None = None
+
+
+class SkuCostLine(Contract):
+    row: Annotated[int, Field(ge=2, le=501)]
+    shop_key: ShopKey
+    sku: SkuLabel
+    sku_key: SkuKey
+    unit_cost: NonnegativeAmount
+    currency: Currency
+    provenance: Provenance
+    basis: CostRecordBasis
+    cost_key: Annotated[str, Field(min_length=1, max_length=300)]
+    effective_from: date | None = None
+    effective_to: date | None = None
+    source_ref: CostSourceRef
+
+    @model_validator(mode="after")
+    def line_rules(self) -> Self:
+        if self.sku_key != f"{self.shop_key}/{self.sku.casefold()}":
+            raise ValueError("SKU_KEY_MISMATCH")
+        if self.basis != basis_for_provenance(self.provenance):
+            raise ValueError("BASIS_PROVENANCE_MISMATCH")
+        if self.source_ref.kind != self.basis:
+            raise ValueError("BASIS_SOURCE_MISMATCH")
+        if self.source_ref.row != self.row:
+            raise ValueError("LINE_SOURCE_MISMATCH")
+        if (self.effective_from is None) != (self.effective_to is None):
+            raise ValueError("EFFECTIVE_WINDOW_INCOMPLETE")
+        if (
+            self.effective_from is not None
+            and self.effective_to is not None
+            and self.effective_from > self.effective_to
+        ):
+            raise ValueError("EFFECTIVE_WINDOW_ORDER")
+        if self.source_ref.effective_from != self.effective_from:
+            raise ValueError("REFERENCE_WINDOW_MISMATCH")
+        if self.source_ref.effective_to != self.effective_to:
+            raise ValueError("REFERENCE_WINDOW_MISMATCH")
+        if self.provenance == "reference" and self.effective_from is None:
+            raise ValueError("REFERENCE_RATE_WINDOW_REQUIRED")
+        if self.provenance != "reference" and self.effective_from is not None:
+            raise ValueError("HISTORICAL_WINDOW_FORBIDDEN")
+        if self.cost_key != cost_key_for(
+            self.sku_key, self.basis, self.effective_from, self.effective_to
+        ):
+            raise ValueError("COST_KEY_MISMATCH")
+        return self
+
+
+class SkuCostPreview(Contract):
+    kind: Literal["sku_cost"] = "sku_cost"
+    shop_key: ShopKey
+    state: Literal["DISCOVERED", "READY", "INVALID"]
+    file_digest: Digest
+    mapping: SkuCostColumnMapping | None
+    headers: tuple[ColumnName, ...] = Field(max_length=24)
+    row_count: Annotated[int, Field(ge=0, le=500)]
+    issue_count: Counter
+    issues: tuple[SkuCostIssue, ...] = Field(max_length=100)
+    lines: tuple[SkuCostLine, ...] = Field(max_length=500)
+    confirmable: bool
+    job_digest: Digest
+    parser_version: Literal["v41-parser-1"] = "v41-parser-1"
+    import_schema_version: Literal["r5-cost-1"] = "r5-cost-1"
+
+    @model_validator(mode="after")
+    def consistent_state(self) -> Self:
+        if self.confirmable != (self.state == "READY"):
+            raise ValueError("PREVIEW_CONFIRMABLE_MISMATCH")
+        if self.state == "READY":
+            if self.mapping is None or self.issue_count or not self.row_count:
+                raise ValueError("PREVIEW_NOT_VALIDATED")
+            if len(self.lines) != self.row_count:
+                raise ValueError("PREVIEW_LINE_COUNT")
+        if self.state != "READY" and self.lines:
+            raise ValueError("PREVIEW_LINES_ONLY_WHEN_READY")
+        if self.issue_count != len(self.issues) and self.issue_count <= 100:
+            raise ValueError("PREVIEW_ISSUE_COUNT")
+        return self
+
+
+class FreightBatchColumnMapping(Contract):
+    shipment_id: ColumnName
+    sku: ColumnName
+    quantity: ColumnName
+    weight_kg: ColumnName
+    volume_m3: ColumnName
+    goods_value: ColumnName
+    freight_total: ColumnName
+    currency: ColumnName
+    occurred_at: ColumnName
+    allocation_basis: ColumnName
+    provenance: ColumnName
+    reference_id: ColumnName | None = None
+    retrieved_at: ColumnName | None = None
+
+    @model_validator(mode="after")
+    def unique_columns(self) -> Self:
+        columns = [value for value in self.model_dump().values() if value is not None]
+        if len(columns) != len(set(columns)):
+            raise ValueError("DUPLICATE_MAPPING")
+        return self
+
+
+class FreightIssue(Contract):
+    row: Counter
+    column: ColumnName | None
+    code: FreightIssueCode
+    detail: Annotated[str, Field(max_length=120)] | None = None
+
+
+class FreightBatchLine(Contract):
+    row: Annotated[int, Field(ge=2, le=501)]
+    shop_key: ShopKey
+    sku: SkuLabel
+    sku_key: SkuKey
+    shipment_id: IdentifierText
+    quantity: Annotated[int, Field(gt=0, le=100000)]
+    weight_kg: NonnegativeAmount
+    volume_m3: NonnegativeAmount
+    goods_value: NonnegativeAmount
+    freight_total: NonnegativeAmount
+    currency: Currency
+    allocation_basis: FreightMode
+    provenance: FreightProvenance
+    occurred_at: Timestamp
+    freight_key: Annotated[str, Field(min_length=1, max_length=200)]
+    source_ref: CostSourceRef
+
+    @model_validator(mode="after")
+    def line_rules(self) -> Self:
+        if self.sku_key != f"{self.shop_key}/{self.sku.casefold()}":
+            raise ValueError("SKU_KEY_MISMATCH")
+        expected = "imported_synthetic" if self.provenance == "imported" else "manual"
+        if self.source_ref.kind != expected:
+            raise ValueError("FREIGHT_SOURCE_MISMATCH")
+        if self.source_ref.row != self.row:
+            raise ValueError("LINE_SOURCE_MISMATCH")
+        if self.freight_key != freight_key_for(self.shipment_id, self.sku_key):
+            raise ValueError("FREIGHT_KEY_MISMATCH")
+        return self
+
+
+class FreightBatchPreview(Contract):
+    kind: Literal["freight_batch"] = "freight_batch"
+    shop_key: ShopKey
+    state: Literal["DISCOVERED", "READY", "INVALID"]
+    file_digest: Digest
+    mapping: FreightBatchColumnMapping | None
+    headers: tuple[ColumnName, ...] = Field(max_length=24)
+    row_count: Annotated[int, Field(ge=0, le=500)]
+    issue_count: Counter
+    issues: tuple[FreightIssue, ...] = Field(max_length=100)
+    lines: tuple[FreightBatchLine, ...] = Field(max_length=500)
+    confirmable: bool
+    job_digest: Digest
+    parser_version: Literal["v41-parser-1"] = "v41-parser-1"
+    import_schema_version: Literal["r5-freight-1"] = "r5-freight-1"
+
+    @model_validator(mode="after")
+    def consistent_state(self) -> Self:
+        if self.confirmable != (self.state == "READY"):
+            raise ValueError("PREVIEW_CONFIRMABLE_MISMATCH")
+        if self.state == "READY":
+            if self.mapping is None or self.issue_count or not self.row_count:
+                raise ValueError("PREVIEW_NOT_VALIDATED")
+            if len(self.lines) != self.row_count:
+                raise ValueError("PREVIEW_LINE_COUNT")
+        if self.state != "READY" and self.lines:
+            raise ValueError("PREVIEW_LINES_ONLY_WHEN_READY")
+        if self.issue_count != len(self.issues) and self.issue_count <= 100:
+            raise ValueError("PREVIEW_ISSUE_COUNT")
+        return self
+
+
+ImportPreview = SettlementPreview | SkuCostPreview | FreightBatchPreview
 
 
 class StoredJobRef(Contract):
@@ -400,7 +677,7 @@ class CostRecord(Contract):
     sku_key: SkuKey
     unit_cost: NonnegativeAmount
     currency: Currency
-    basis: Literal["imported_synthetic", "synthetic", "reference_rate"]
+    basis: CostRecordBasis
     source_ref: CostSourceRef
     effective_from: date | None = None
     effective_to: date | None = None
@@ -450,7 +727,7 @@ class ShipmentRecord(Contract):
         skus = [line.sku_key for line in self.lines]
         if len(skus) != len(set(skus)):
             raise ValueError("DUPLICATE_FREIGHT_SKU")
-        if self.source_ref.kind not in ("imported_synthetic", "synthetic"):
+        if self.source_ref.kind not in ("imported_synthetic", "synthetic", "manual"):
             raise ValueError("FREIGHT_SOURCE_KIND")
         return self
 

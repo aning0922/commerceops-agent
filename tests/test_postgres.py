@@ -47,7 +47,7 @@ def runtime(settings: DatabaseSettings) -> DatabaseSettings:
 
 def test_revision_and_schema(db: psycopg.Connection[dict[str, Any]]) -> None:
     row = db.execute("SELECT version_num FROM business.alembic_version").fetchone()
-    assert row and row["version_num"] == "0027_r5_actions"
+    assert row and row["version_num"] == "0028_r5_cost_freight_recon"
     assert db.execute("SHOW server_version").fetchone()["server_version"].startswith("17.11")  # type: ignore[index]
     tables = db.execute("""SELECT table_schema, table_name FROM information_schema.tables
         WHERE table_schema IN ('business','checkpoints','public')""").fetchall()
@@ -148,9 +148,11 @@ def test_revision_and_schema(db: psycopg.Connection[dict[str, Any]]) -> None:
         "r5_action_confirmations",
         "r5_action_drafts",
         "r5_action_evidence",
+        "r5_freight_lines",
         "r5_import_jobs",
         "r5_import_receipts",
         "r5_settlement_rows",
+        "r5_sku_costs",
     }
     row = db.execute("SELECT max(v) AS version FROM checkpoints.checkpoint_migrations").fetchone()
     assert row and row["version"] == len(AsyncPostgresSaver.MIGRATIONS) - 1

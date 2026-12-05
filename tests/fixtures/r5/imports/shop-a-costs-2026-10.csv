@@ -1,0 +1,4 @@
+sku,unit_cost,currency,provenance,effective_from,effective_to,reference_id,source_url,retrieved_at,policy_version
+SKU-A1,80,TWD,imported,,,,,,
+SKU-A1,60,TWD,reference,2026-01-01,2026-12-31,RATE-A1-PURCHASE,https://example.invalid/r5/rate-a1,2026-10-01T00:00:00Z,r5-rate-v1
+SKU-A2,120.5,TWD,manual,,,MAN-A2-2026-10,,2026-10-02T00:00:00Z,

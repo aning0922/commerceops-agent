@@ -24,6 +24,33 @@ MAPPING = dto.SettlementColumnMapping(
     occurred_at="occurred_at",
     quantity="quantity",
 )
+COST_MAPPING = dto.SkuCostColumnMapping(
+    sku="sku",
+    unit_cost="unit_cost",
+    currency="currency",
+    provenance="provenance",
+    effective_from="effective_from",
+    effective_to="effective_to",
+    reference_id="reference_id",
+    source_url="source_url",
+    retrieved_at="retrieved_at",
+    policy_version="policy_version",
+)
+FREIGHT_MAPPING = dto.FreightBatchColumnMapping(
+    shipment_id="shipment_id",
+    sku="sku",
+    quantity="quantity",
+    weight_kg="weight_kg",
+    volume_m3="volume_m3",
+    goods_value="goods_value",
+    freight_total="freight_total",
+    currency="currency",
+    occurred_at="occurred_at",
+    allocation_basis="allocation_basis",
+    provenance="provenance",
+    reference_id="reference_id",
+    retrieved_at="retrieved_at",
+)
 
 
 def _rows(path: Path) -> list[dict[str, str]]:
@@ -54,6 +81,14 @@ def index() -> IdentityIndex:
 
 def settlement(name: str) -> bytes:
     return (GOLDEN / "settlement" / name).read_bytes()
+
+
+def cost_import(name: str = "shop-a-costs-2026-10.csv") -> bytes:
+    return (GOLDEN / "imports" / name).read_bytes()
+
+
+def freight_import(name: str = "shop-a-freight-2026-10.csv") -> bytes:
+    return (GOLDEN / "imports" / name).read_bytes()
 
 
 def cost_records() -> tuple[dto.CostRecord, ...]:

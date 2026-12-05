@@ -318,7 +318,9 @@ def test_last_test_stages_cleanup_and_original_failures_with_fake_only(
             run("revision-check" if snapshots == 2 else "current-revision-check")
             return SimpleNamespace(
                 fetchone=lambda: {
-                    "version_num": ("0013_p4_first_create" if snapshots == 2 else "0027_r5_actions")
+                    "version_num": (
+                        "0013_p4_first_create" if snapshots == 2 else "0028_r5_cost_freight_recon"
+                    )
                 }
             )
 
@@ -476,6 +478,7 @@ def test_fixed_d97_closure_hashes_and_isolated_imports_are_offline(tmp_path: Pat
                 "0025_",
                 "0026_",
                 "0027_",
+                "0028_",
             )
         )
     }

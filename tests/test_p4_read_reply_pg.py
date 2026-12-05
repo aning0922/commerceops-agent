@@ -293,6 +293,7 @@ def test_carrier_identity_no_mutation_delete_truncate_and_scope_no_forgery(
             {"version_num": "0025_v41_catalog_operations"},
             {"version_num": "0026_r5_ledger"},
             {"version_num": "0027_r5_actions"},
+            {"version_num": "0028_r5_cost_freight_recon"},
         ):
             assert related and related["t"] is not None
             before = db.execute(
