@@ -61,11 +61,11 @@
     `DUPLICATE_FREIGHT_LINE` / `FREIGHT_LINE_EXISTS`。
 - 每类预览的 `job_digest` 材料各自包含 `kind`、`import_schema_version`（`r5-cost-1` /
   `r5-freight-1`）与映射/表头/行/问题；settlement 材料保持不变以兼容旧任务。
-  - 确认策略：`confirm_cost_policy` / `confirm_freight_policy` 与既有 `confirm_policy` 共用
-    状态/摘要/期限/重复文件检查，再做本类行键重复与重叠检查。
-  - 并发：`_confirm_freight` 在跨任务批次一致性预检前，按 `r5-freight:<shop>:<shipment>` 获取
-    `pg_advisory_xact_lock`（与仓库既有 advisory lock 用法一致），使同一批次的并发确认串行；
-    否则两个不同 SKU 的追加导入可能各自通过预检。延迟触发器仍是最终兜底。
+- 确认策略：`confirm_cost_policy` / `confirm_freight_policy` 与既有 `confirm_policy` 共用
+  状态/摘要/期限/重复文件检查，再做本类行键重复与重叠检查。
+- 并发：`_confirm_freight` 在跨任务批次一致性预检前，按 `r5-freight:<shop>:<shipment>` 获取
+  `pg_advisory_xact_lock`（与仓库既有 advisory lock 用法一致），使同一批次的并发确认串行；
+  否则两个不同 SKU 的追加导入可能各自通过预检。延迟触发器仍是最终兜底。
 
 ## 4. 持久化（`application/r5/store.py` + 0028）
 
@@ -99,7 +99,9 @@
 （grant）、`tests/test_p4_read_reply_pg.py`、`tests/test_p4_first_create_negatives_pg.py`、
 `tests/test_p4_history_pg.py`、`tests/test_p4_f02_pg.py`、`tests/test_p5_m2_backup_pg.py`、
 `tests/test_postgres.py`、`tests/v41/backend/gc_fixture.py`、`tests/test_p4_migration_diagnostic.py`
-（新增 `0028_` 到 d97 固定闭包排除元组，沿用 0026/0027 的逐迁移维护方式）。
+（新增 `0028_` 到 d97 固定闭包排除元组，沿用 0026/0027 的逐迁移维护方式）。0028 的两张新表同时进入
+`test_p4_first_create_negatives_pg` / `test_p4_history_pg` 的精确表差集与“新表为空”断言，
+以及 diagnostic 假仓库的 snapshot 列表；这些仍是簿记同步，业务断言未改。
 
 ## 6. 测试与实际结果（本机，2026-12-05）
 
@@ -112,17 +114,24 @@
 | `COMMERCEOPS_DB_*=<owned> pytest tests/r5 -m integration -q` | 54 passed / 294 deselected（143.05s，含新增 8 例） |
 | `pytest tests/r5/backend/test_import_ledger_pg.py -m integration -q` | 8 passed（新增：成本两类流程/幂等/重叠键/跨类请求键/头程分组/同批冲突/ACL+来源绑定） |
 | `pytest tests/test_postgres.py::test_revision_and_schema -q` | 1 passed（head=0028、业务表集合含两张新表） |
-| `uv run --frozen ruff check .` / `ruff format --check .` | 通过 / 1069 files formatted |
+| P3/P4/P5 簿记 pin 套件（owned ambient 0028：read_reply/first_create/history/f02/m2_backup/test_postgres） | 74 passed（536.66s；首轮 1 例因表差集失败，修复后整组复跑 74/74） |
+| `pytest tests/test_p4_migration_diagnostic.py -q` | 33 passed（假仓库同步 0028 两张表后） |
+| `pytest tests/test_m3_scan_compat.py -q`（须先 `python -m scripts.bootstrap_tools`） | 108 passed（306.55s） |
+| `uv run --frozen ruff check .` / `ruff format --check .` | 通过 / 1070 files formatted |
 | `uv run --frozen mypy` | Success（690 files） |
 | `python -m scripts.r5_golden verify --out tests/fixtures/r5` | 通过（新增 imports 夹具不在既有 manifest 内，manifest 未变） |
 | `python -m scripts.scan_secrets` | blocking_findings=0 |
+| 全量 `pytest -m offline`（首轮） | 4811 passed / 226 failed / 8 errors；失败全部定位：196 例为 `.tools` 未 bootstrap 的扫描器用例、~23 例为 Node/browser e2e 工具链缺失、1 例为 Havana/tzdata 本机既有失败（前包已记录）、6 例为本包 diagnostic 假件未补 0028（已修复，33 passed） |
+| 全量 `pytest -m offline`（修复后复跑） | 5027 passed / 18 failed / 830 deselected（1430.18s）；18 例均为环境：17 例 e2e 需 `frontend/node_modules`（`Cannot find module ajv`），1 例为上述 Havana/tzdata 既有失败；扫描器块全部通过 |
 
 新增夹具：`tests/fixtures/r5/imports/shop-a-costs-2026-10.csv`（3 行：imported/reference/manual）、
 `shop-a-freight-2026-10.csv`（4 行、2 批次、quantity/billed_weight 两种模式、含 manual 行）。
 
 ## 7. 未完成 / 边界
 
-- A6b 四种分摊方法选择与对账链路、历史修正的读取/应用逻辑未实现（0028 已预留 version 字段）。
+- A6b 四种分摊方法选择与对账链路、历史修正的读取/应用逻辑未实现（0028 已预留 version 字段；
+  本包 confirm 对已存在的 `cost_key`/`freight_key` 一律拒绝，历史修正需要 A6b 增加显式的 versioned
+  confirm 策略，并保证旧版本可追溯）。
 - A6c 前端与 A6d Gate 证据包未实现。
 - 未 push、未开 PR、未触发 CI、未合并 main；无真实平台/模型/Secret/旧库访问。
 - `tests/test_p4_first_create_negatives_pg.py` 的 emit 字段 `new_tables_empty=43` 为 0025 时点
