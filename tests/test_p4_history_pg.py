@@ -760,9 +760,11 @@ def test_0016_upgrade_preserves_original_rows_payload_and_unknown_attempt(
             "business.r5_action_confirmations",
             "business.r5_action_drafts",
             "business.r5_action_evidence",
+            "business.r5_freight_lines",
             "business.r5_import_jobs",
             "business.r5_import_receipts",
             "business.r5_settlement_rows",
+            "business.r5_sku_costs",
         }
         assert set(after) <= set(current)
         assert all(
@@ -791,9 +793,11 @@ def test_0016_upgrade_preserves_original_rows_payload_and_unknown_attempt(
                 "r5_action_confirmations",
                 "r5_action_drafts",
                 "r5_action_evidence",
+                "r5_freight_lines",
                 "r5_import_jobs",
                 "r5_import_receipts",
                 "r5_settlement_rows",
+                "r5_sku_costs",
                 "v4_demo_fixture_versions",
                 "v4_demo_tenants",
                 "v4_demo_shops",
