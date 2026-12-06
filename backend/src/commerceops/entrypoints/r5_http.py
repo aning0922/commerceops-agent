@@ -6,7 +6,7 @@ existing principal/role/shop grants. No business write in this module.
 
 import json
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
@@ -17,9 +17,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
 from commerceops.application.r5 import actions as dto
+from commerceops.application.r5 import compute
+from commerceops.application.r5 import contracts as ledger_dto
 from commerceops.application.r5.agent.contracts import AgentResult
 from commerceops.application.r5.agent.http_contracts import AgentTurnRequest, AgentTurnResponse
 from commerceops.application.r5.agent.loop import run_turn
+from commerceops.application.r5.store import R5LedgerStore
 from commerceops.application.replenishment.contracts import WebActor, WebFailure
 from commerceops.application.v4_demo.contracts import Contract
 from commerceops.infrastructure.database import connect
@@ -48,6 +51,7 @@ SAFE_MESSAGES = {
     "RESOURCE_NOT_FOUND": "无法访问该资源",
     "SERVICE_UNAVAILABLE": "服务暂不可用，请核实原请求",
     "MODEL_NOT_ENABLED": "模型端口未启用，请核实配置",
+    "REPORT_TOO_LARGE": "对账数据超出单次上限，请缩小期间或分批查询",
 }
 STATUS = {
     "SESSION_INVALID": 401,
@@ -64,6 +68,7 @@ STATUS = {
     "CONCURRENT_CONFLICT": 409,
     "OPEN_ITEM_CONFLICT": 409,
     "INVALID_REQUEST": 422,
+    "REPORT_TOO_LARGE": 422,
     "SERVICE_UNAVAILABLE": 503,
     "MODEL_NOT_ENABLED": 503,
 }
@@ -188,6 +193,8 @@ def _rejected(fn: Callable[[], JSONResponse]) -> JSONResponse:
     try:
         return fn()
     except dto.ActionRejected as error:
+        return failure(error.code)
+    except ledger_dto.LedgerRejected as error:
         return failure(error.code)
     except WebFailure as error:
         return failure(error.code)
@@ -344,6 +351,39 @@ def _router(
             )
 
         return _rejected(lookup)
+
+    @router.get("/ledger/reconciliation")
+    def reconciliation(
+        request: Request,
+        shop_key: str = "",
+        period_from: str = "",
+        period_to: str = "",
+    ) -> JSONResponse:
+        def load() -> JSONResponse:
+            if not shop_key or not period_from or not period_to:
+                raise dto.ActionRejected("INVALID_REQUEST")
+            try:
+                start = date.fromisoformat(period_from)
+                end = date.fromisoformat(period_to)
+            except ValueError:
+                raise dto.ActionRejected("INVALID_REQUEST") from None
+            if start > end:
+                raise dto.ActionRejected("INVALID_REQUEST")
+            row, stamp = _agent_shop(config, actor(request), shop_key)
+            ledger_store = R5LedgerStore(config.database)
+            report = compute.reconcile(
+                shop_key=shop_key,
+                period_from=start,
+                period_to=end,
+                timezone=row["timezone"],
+                currency=row["currency"],
+                lines=ledger_store.settlement_lines(row["id"]),
+                costs=ledger_store.cost_records(row["id"]),
+                shipments=ledger_store.shipments(row["id"]),
+            )
+            return ok({"reconciliation": report.model_dump(mode="json")}, server_time=stamp)
+
+        return _rejected(load)
 
     return router
 

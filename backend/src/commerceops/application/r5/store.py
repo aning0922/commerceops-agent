@@ -227,6 +227,18 @@ class R5LedgerStore:
             receipt=_receipt(row) if row is not None else None,
         )
 
+    def settlement_lines(self, shop_id: UUID) -> tuple[dto.SettlementLine, ...]:
+        """Committed settlement rows as ledger lines for the read-only reconciliation view."""
+        with connect(self.settings) as db:
+            rows = db.execute(
+                """SELECT r.* FROM business.r5_settlement_rows r
+                JOIN business.r5_import_jobs j ON j.id=r.job_id
+                WHERE r.shop_id=%s AND j.state='COMMITTED'
+                ORDER BY r.transaction_id, r.fee_code""",
+                (shop_id,),
+            ).fetchall()
+        return tuple(_settlement_line(row) for row in rows)
+
     def cost_records(self, shop_id: UUID) -> tuple[dto.CostRecord, ...]:
         """Latest committed version per cost key; old versions stay queryable by version."""
         with connect(self.settings) as db:
@@ -571,6 +583,23 @@ def _insert_lines(
 def _source_ref_json(value: dict[str, Any]) -> dto.CostSourceRef:
     # Contract 为 strict 模型；JSONB 回读必须走 JSON 校验才能还原 UUID/日期。
     return dto.CostSourceRef.model_validate_json(json.dumps(value))
+
+
+def _settlement_line(row: dict[str, Any]) -> dto.SettlementLine:
+    sku_key = row["sku_key"]
+    return dto.SettlementLine(
+        row=row["row_number"],
+        transaction_id=row["transaction_id"],
+        shop_key=sku_key.split("/", 1)[0],
+        sku=row["sku"],
+        sku_key=sku_key,
+        fee_code=cast(dto.FeeCode, row["fee_code"]),
+        quantity=row["quantity"],
+        amount=dto.render_amount(row["amount"]),
+        currency=cast(Currency, row["currency"]),
+        occurred_at=row["occurred_at"],
+        source_ref=_source_ref_json(row["source_ref"]),
+    )
 
 
 def _cost_record(row: dict[str, Any]) -> dto.CostRecord:

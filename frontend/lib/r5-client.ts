@@ -3,8 +3,9 @@
 
 import type {
   R5AgentTurn,R5AgentTurnInput,R5ConfirmInput,R5Context,R5CreateDraftInput,R5Draft,
-  R5DraftSourceRef,R5Lookup,R5Receipt,
+  R5DraftSourceRef,R5Lookup,R5Receipt,R5ReconciliationInput,R5ReconciliationReport,
 } from './r5-types';
+import {isReconciliationReport,reconciliationQuery} from './r5-reconciliation.mjs';
 
 export type R5FailureOutcome='rejected'|'unknown';
 
@@ -249,5 +250,19 @@ export class R5Client{
     if(status==='UNKNOWN'?body.receipt!==null:!receipt(body.receipt)||body.receipt.request_key!==requestKey)
       throw new R5ApiError(200,'INVALID_RESPONSE',body.trace_id,'rejected');
     return {lookup:{status,receipt:status==='UNKNOWN'?null:body.receipt as R5Receipt},trace_id:body.trace_id};
+  }
+
+  /** Read-only reconciliation of committed imports; every failure is a rejected outcome. */
+  async reconciliation(input:R5ReconciliationInput,signal?:AbortSignal|null):
+    Promise<{report:R5ReconciliationReport;server_time:string|null;trace_id:string}>{
+    const body=await this.#send(`/ledger/reconciliation?${reconciliationQuery(input)}`,
+      {method:'GET'},false,signal);
+    if(!isReconciliationReport(body.reconciliation))
+      throw new R5ApiError(200,'INVALID_RESPONSE',body.trace_id,'rejected');
+    return {
+      report:body.reconciliation as R5ReconciliationReport,
+      server_time:body.server_time as string|null,
+      trace_id:body.trace_id,
+    };
   }
 }
