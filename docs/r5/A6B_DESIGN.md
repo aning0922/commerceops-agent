@@ -30,7 +30,8 @@
   追溯，不把整个 job 标成 `SUPERSEDED`（一个 job 可能只有部分键被纠正）。
 - 读回 `cost_records` / `shipments` 取每键最新版本，因此纠正后核算自动使用新版本。
 - 并发：两个并发纠正都读到版本 N 时，`UNIQUE(shop_id, key, version)` 使后到者整体回滚为
-  `LEDGER_CONFLICT`，重试后读到 N+1 再写 N+2；不会产生分叉版本。
+  `LEDGER_CONFLICT`，重试后读到 N+1 再写 N+2；不会产生分叉版本。确认侧的版本、配额计数与批次
+  签名查询都 join `r5_import_jobs.state='COMMITTED'`，与读回过滤对齐。
 - 边界：
   - `settlement_transactions` 不支持 supersede → `SUPERSEDE_UNSUPPORTED`（结算行是流水事实，无版本语义）。
   - 头程**批次头字段**（currency/freight_total/allocation_basis/occurred_at）参与跨 job 一致性预检；
@@ -66,6 +67,11 @@
   `ProfitContribution`）+ `state`。校验：行按 SKU 唯一有序、`unexplained` 恰为行级与
   批次级 locator 的并集；COMPLETE ⇔ contribution COMPLETE 且无批次阻塞且所有行 COMPLETE；
   COMPLETE 时逐分量与 `contribution` 对账相等；UNKNOWN 时 freight 必须整体未知。
+
+- 报告规模上限在 `compute.reconcile` 构造前**预检**，超限抛领域码 `REPORT_TOO_LARGE`（不让
+  pydantic 在事后抛 `ValidationError`）：每行 `sources` ≤1000、每行 `unexplained` ≤100、
+  `rows` ≤500、`unallocated` ≤100、报告级 `unexplained` ≤500。边界 100/101、500/501、1000/1001
+  均有测试。
 
 locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):...$`）：
 
@@ -103,10 +109,10 @@ locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):
 
 | 命令 | 结果 |
 |---|---|
-| `uv run --frozen python -m pytest tests/r5 -m offline -q` | 315 passed / 59 deselected |
-| `COMMERCEOPS_DB_*=<owned> pytest tests/r5 -m integration -q` | 59 passed / 315 deselected（143.91s） |
-| `pytest tests/r5/backend/test_import_ledger_pg.py -m integration -q` | 13 passed（新增 4：成本 supersede/结算拒绝 supersede/头程行级 supersede+头改动拒绝/读回对账） |
-| `pytest tests/r5/backend/test_reconciliation.py -m offline -q` | 12 passed（四模式参数化、全零分母单行、无收入 UNKNOWN、期间外批次、固定种子双跑哈希、行/报告诚实性负例、shop-a 缺成本解释） |
+| `uv run --frozen python -m pytest tests/r5 -m offline -q` | 320 passed / 61 deselected |
+| `COMMERCEOPS_DB_*=<owned> pytest tests/r5 -m integration -q` | 61 passed / 320 deselected（147.45s） |
+| `pytest tests/r5/backend/test_import_ledger_pg.py -m integration -q` | 15 passed（含成本 supersede/结算拒绝 supersede/头程行级 supersede+头改动拒绝/读回对账/100 存量键上纠正 1 键/并发 supersede 无分叉） |
+| `pytest tests/r5/backend/test_reconciliation.py -m offline -q` | 17 passed（四模式参数化、全零分母单行、无收入 UNKNOWN、期间外批次、固定种子双跑哈希、行/报告诚实性负例、shop-a 缺成本解释、规模上限 100/101·500/501·1000/1001 负例） |
 | `pytest tests/r5/backend/test_freight_import.py -m offline -q` | 17 passed（四模式导入→分组→分摊、空模式拒绝、既有键 supersede 预览） |
 | `uv run --frozen ruff check .` / `ruff format --check .` | 通过 / 1072 files formatted |
 | `uv run --frozen mypy` | Success（691 files） |
@@ -124,5 +130,6 @@ locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):
 - A6c 前端与 A6d Gate 证据包未实现。
 - 结算流水不提供版本纠正；如未来需要，必须以独立设计新增（本包显式拒绝）。
 - 头程批次头字段修正需要新 `shipment_id`；同一批次内“拆行/合行”的纠正未提供专门工具。
-- 对账的 `sources` 上限 1000/行、`rows` 上限 500，超出需分批查询。
+- 对账规模上限：每行 sources ≤1000 / 每行 unexplained ≤100 / rows ≤500 / unallocated ≤100 /
+  报告 unexplained ≤500；超出抛 `REPORT_TOO_LARGE`，需要缩小期间或分批查询。
 - 未 push、未开 PR、未触发 CI、未合并 main；无真实平台/模型/Secret/旧库访问。

@@ -535,15 +535,20 @@ def reconcile(
     for item in blocked:
         for sku_key in item.sku_keys:
             blocked_by_sku.setdefault(sku_key, []).append(item)
+    if len(blocked) > dto.RECONCILIATION_UNALLOCATED_LIMIT:
+        raise dto.LedgerRejected("REPORT_TOO_LARGE")
     unknown_cogs = {
         component.split(":", 1)[1]
         for component in result.unknown_components
         if component.startswith("cogs:")
     }
-    rows: list[dto.ReconciliationRow] = []
-    for sku_key in sorted(
+    sku_keys = sorted(
         set(revenue_totals) | set(fee_totals) | set(freight_totals) | set(blocked_by_sku)
-    ):
+    )
+    if len(sku_keys) > dto.RECONCILIATION_ROW_LIMIT:
+        raise dto.LedgerRejected("REPORT_TOO_LARGE")
+    rows: list[dto.ReconciliationRow] = []
+    for sku_key in sku_keys:
         sources = sorted(
             revenue_sources.get(sku_key, []) + ref_sources.get(sku_key, []),
             key=lambda item: (item.component, item.locator),
@@ -589,6 +594,12 @@ def reconcile(
                 inbound = _exact(freight_totals[sku_key]) if sku_key in freight_totals else None
             state = "UNKNOWN"
             unexplained = [source.locator for source in sources] + blocked_locators
+        explained = tuple(sorted(set(unexplained)))
+        if (
+            len(sources) > dto.RECONCILIATION_SOURCE_LIMIT
+            or len(explained) > dto.RECONCILIATION_ROW_UNEXPLAINED_LIMIT
+        ):
+            raise dto.LedgerRejected("REPORT_TOO_LARGE")
         rows.append(
             dto.ReconciliationRow(
                 sku_key=sku_key,
@@ -599,7 +610,7 @@ def reconcile(
                 inbound_freight=inbound,
                 contribution=amount,
                 sources=tuple(sources),
-                unexplained=tuple(sorted(set(unexplained))),
+                unexplained=explained,
             )
         )
     if (
@@ -616,6 +627,8 @@ def reconcile(
         {locator for row in rows for locator in row.unexplained}
         | {item.locator for item in blocked}
     )
+    if len(unexplained_all) > dto.RECONCILIATION_UNEXPLAINED_LIMIT:
+        raise dto.LedgerRejected("REPORT_TOO_LARGE")
     return dto.ReconciliationReport(
         shop_key=shop_key,
         period_from=period_from,

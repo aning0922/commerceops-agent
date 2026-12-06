@@ -284,3 +284,119 @@ def test_golden_shop_a_reconcile_explains_the_missing_cost() -> None:
     assert by_sku["shop-a/sku-a3"].state == "PARTIAL"
     assert by_sku["shop-a/sku-a3"].cogs is None
     assert report.unexplained == ("cogs:shop-a/sku-a3",)
+
+
+def _sale_line(position: int, sku_key: str) -> dto.SettlementLine:
+    return dto.SettlementLine(
+        row=2,
+        transaction_id=f"TXN-R{position:04d}",
+        shop_key="shop-b",
+        sku=sku_key.split("/", 1)[1].upper(),
+        sku_key=sku_key,
+        fee_code="sale",
+        quantity=1,
+        amount="10",
+        currency="CNY",
+        occurred_at=datetime(2026, 10, 10, 2, tzinfo=UTC),
+        source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest=DIGEST, row=2),
+    )
+
+
+def _fee_line(position: int, sku_key: str) -> dto.SettlementLine:
+    return dto.SettlementLine(
+        row=2,
+        transaction_id=f"TXN-F{position:04d}",
+        shop_key="shop-b",
+        sku=sku_key.split("/", 1)[1].upper(),
+        sku_key=sku_key,
+        fee_code="commission",
+        quantity=0,
+        amount="-1",
+        currency="CNY",
+        occurred_at=datetime(2026, 10, 10, 2, tzinfo=UTC),
+        source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest=DIGEST, row=2),
+    )
+
+
+def _cost(sku_key: str) -> dto.CostRecord:
+    return dto.CostRecord(
+        sku_key=sku_key,
+        unit_cost="1",
+        currency="CNY",
+        basis="imported_synthetic",
+        source_ref=dto.CostSourceRef(kind="imported_synthetic", file_digest=DIGEST, row=2),
+    )
+
+
+def _row_case(count: int) -> dto.ReconciliationReport:
+    lines = tuple(_sale_line(position, f"shop-b/sku-{position:04d}") for position in range(count))
+    costs = tuple(_cost(line.sku_key) for line in lines)
+    return _reconcile(lines=lines, costs=costs)
+
+
+def test_report_rows_limit_is_enforced_as_a_domain_error() -> None:
+    report = _row_case(500)
+    assert len(report.rows) == 500 and report.state == "COMPLETE"
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _row_case(501)
+    assert caught.value.code == "REPORT_TOO_LARGE"
+
+
+def test_row_source_limit_is_enforced_as_a_domain_error() -> None:
+    at_limit = tuple(_sale_line(position, "shop-b/sku-big") for position in range(999))
+    report = _reconcile(lines=at_limit, costs=(_cost("shop-b/sku-big"),))
+    assert len(report.rows) == 1 and len(report.rows[0].sources) == 1000
+    over = tuple(_sale_line(position, "shop-b/sku-big") for position in range(1000))
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _reconcile(lines=over, costs=(_cost("shop-b/sku-big"),))
+    assert caught.value.code == "REPORT_TOO_LARGE"
+
+
+def test_row_unexplained_limit_is_enforced_as_a_domain_error() -> None:
+    at_limit = tuple(_fee_line(position, "shop-b/sku-fee") for position in range(100))
+    report = _reconcile(lines=at_limit, costs=())
+    assert report.rows[0].state == "UNKNOWN"
+    assert len(report.rows[0].unexplained) == 100
+    over = tuple(_fee_line(position, "shop-b/sku-fee") for position in range(101))
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _reconcile(lines=over, costs=())
+    assert caught.value.code == "REPORT_TOO_LARGE"
+
+
+def test_report_unexplained_limit_is_enforced_as_a_domain_error() -> None:
+    def fee_case(counts: tuple[int, ...]) -> tuple[dto.SettlementLine, ...]:
+        lines: list[dto.SettlementLine] = []
+        counter = 0
+        for position, count in enumerate(counts):
+            sku_key = f"shop-b/sku-f{position:02d}"
+            for _ in range(count):
+                lines.append(_fee_line(counter, sku_key))
+                counter += 1
+        return tuple(lines)
+
+    at_limit = fee_case((100, 100, 100, 100, 100))
+    report = _reconcile(lines=at_limit, costs=())
+    assert len(report.rows) == 5 and len(report.unexplained) == 500
+    over = fee_case((100, 100, 100, 100, 100, 1))
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _reconcile(lines=over, costs=())
+    assert caught.value.code == "REPORT_TOO_LARGE"
+
+
+def test_unallocated_limit_is_enforced_as_a_domain_error() -> None:
+    def blocked(count: int) -> tuple[dto.ShipmentRecord, ...]:
+        return tuple(
+            _shipment(
+                f"SHIP-Z{position:03d}",
+                "billed_weight",
+                "10",
+                ((f"shop-b/sku-z{position:03d}", 1, "0", "0", "100"),),
+            )
+            for position in range(count)
+        )
+
+    report = _reconcile(blocked(100), lines=(), costs=())
+    assert len(report.unallocated) == 100 and report.state == "UNKNOWN"
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _reconcile(blocked(101), lines=(), costs=())
+    assert caught.value.code == "REPORT_TOO_LARGE"

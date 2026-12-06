@@ -345,10 +345,11 @@ def _confirm_cost(
     versions: dict[str, tuple[int, UUID | None]] = {}
     if keys:
         ledger_rows = db.execute(
-            """SELECT DISTINCT ON (cost_key) cost_key, version, job_id
-            FROM business.r5_sku_costs
-            WHERE shop_id=%s AND cost_key = ANY(%s)
-            ORDER BY cost_key, version DESC""",
+            """SELECT DISTINCT ON (c.cost_key) c.cost_key, c.version, c.job_id
+            FROM business.r5_sku_costs c
+            JOIN business.r5_import_jobs j ON j.id=c.job_id
+            WHERE c.shop_id=%s AND c.cost_key = ANY(%s) AND j.state='COMMITTED'
+            ORDER BY c.cost_key, c.version DESC""",
             (command.shop_id, keys),
         ).fetchall()
         versions = {item["cost_key"]: (item["version"], item["job_id"]) for item in ledger_rows}
@@ -385,10 +386,11 @@ def _confirm_freight(
     versions: dict[str, tuple[int, UUID | None]] = {}
     if keys:
         ledger_rows = db.execute(
-            """SELECT DISTINCT ON (freight_key) freight_key, version, job_id
-            FROM business.r5_freight_lines
-            WHERE shop_id=%s AND freight_key = ANY(%s)
-            ORDER BY freight_key, version DESC""",
+            """SELECT DISTINCT ON (f.freight_key) f.freight_key, f.version, f.job_id
+            FROM business.r5_freight_lines f
+            JOIN business.r5_import_jobs j ON j.id=f.job_id
+            WHERE f.shop_id=%s AND f.freight_key = ANY(%s) AND j.state='COMMITTED'
+            ORDER BY f.freight_key, f.version DESC""",
             (command.shop_id, keys),
         ).fetchall()
         versions = {item["freight_key"]: (item["version"], item["job_id"]) for item in ledger_rows}
@@ -404,10 +406,11 @@ def _confirm_freight(
         # 有效不同 SKU 数（每个 freight_key 取最新版本）与合同 100 行上限对齐；
         # 仅统计新增 key，supersede 的既有 key 不增加有效行数。
         count_rows = db.execute(
-            """SELECT shipment_id, count(DISTINCT freight_key) AS total
-            FROM business.r5_freight_lines
-            WHERE shop_id=%s AND shipment_id = ANY(%s)
-            GROUP BY shipment_id""",
+            """SELECT f.shipment_id, count(DISTINCT f.freight_key) AS total
+            FROM business.r5_freight_lines f
+            JOIN business.r5_import_jobs j ON j.id=f.job_id
+            WHERE f.shop_id=%s AND f.shipment_id = ANY(%s) AND j.state='COMMITTED'
+            GROUP BY f.shipment_id""",
             (command.shop_id, shipment_ids),
         ).fetchall()
         stored_counts = {item["shipment_id"]: item["total"] for item in count_rows}
@@ -424,9 +427,11 @@ def _confirm_freight(
             ):
                 raise dto.LedgerRejected("SHIPMENT_TOO_LARGE")
         stored_rows = db.execute(
-            """SELECT shipment_id, currency, freight_total, allocation_basis, occurred_at
-            FROM business.r5_freight_lines
-            WHERE shop_id=%s AND shipment_id = ANY(%s)""",
+            """SELECT f.shipment_id, f.currency, f.freight_total, f.allocation_basis,
+            f.occurred_at
+            FROM business.r5_freight_lines f
+            JOIN business.r5_import_jobs j ON j.id=f.job_id
+            WHERE f.shop_id=%s AND f.shipment_id = ANY(%s) AND j.state='COMMITTED'""",
             (command.shop_id, shipment_ids),
         ).fetchall()
         signatures: dict[str, set[tuple[object, ...]]] = {}

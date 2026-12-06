@@ -83,6 +83,7 @@ LedgerIssueCode = Literal[
     "KIND_MISMATCH",
     "SHIPMENT_TOO_LARGE",
     "SUPERSEDE_UNSUPPORTED",
+    "REPORT_TOO_LARGE",
 ]
 SettlementIssueCode = Literal[
     "EMPTY_DATA",
@@ -861,6 +862,13 @@ LOCATOR_PATTERN = re.compile(
 ReconciliationLocator = Annotated[str, Field(pattern=LOCATOR_PATTERN.pattern)]
 ReconciliationComponent = Literal["net_sales", "marketplace_fees", "cogs", "inbound_freight"]
 ReconciliationState = Literal["COMPLETE", "PARTIAL", "UNKNOWN"]
+# 报告规模上限：compute.reconcile 在构造前按这些常量预检，超限抛领域码 REPORT_TOO_LARGE，
+# 而不是让 pydantic 在事后抛 ValidationError。
+RECONCILIATION_SOURCE_LIMIT = 1000
+RECONCILIATION_ROW_UNEXPLAINED_LIMIT = 100
+RECONCILIATION_ROW_LIMIT = 500
+RECONCILIATION_UNALLOCATED_LIMIT = 100
+RECONCILIATION_UNEXPLAINED_LIMIT = 500
 
 
 class ReconciliationSource(Contract):
@@ -882,8 +890,10 @@ class ReconciliationRow(Contract):
     cogs: Amount | None
     inbound_freight: Amount | None
     contribution: Amount | None
-    sources: tuple[ReconciliationSource, ...] = Field(max_length=1000)
-    unexplained: tuple[ReconciliationLocator, ...] = Field(max_length=100)
+    sources: tuple[ReconciliationSource, ...] = Field(max_length=RECONCILIATION_SOURCE_LIMIT)
+    unexplained: tuple[ReconciliationLocator, ...] = Field(
+        max_length=RECONCILIATION_ROW_UNEXPLAINED_LIMIT
+    )
 
     @model_validator(mode="after")
     def honest_chain(self) -> Self:
@@ -955,9 +965,13 @@ class ReconciliationReport(Contract):
     period_to: date
     currency: Currency
     state: ReconciliationState
-    rows: tuple[ReconciliationRow, ...] = Field(max_length=500)
-    unallocated: tuple[ReconciliationUnallocated, ...] = Field(max_length=100)
-    unexplained: tuple[ReconciliationLocator, ...] = Field(max_length=500)
+    rows: tuple[ReconciliationRow, ...] = Field(max_length=RECONCILIATION_ROW_LIMIT)
+    unallocated: tuple[ReconciliationUnallocated, ...] = Field(
+        max_length=RECONCILIATION_UNALLOCATED_LIMIT
+    )
+    unexplained: tuple[ReconciliationLocator, ...] = Field(
+        max_length=RECONCILIATION_UNEXPLAINED_LIMIT
+    )
     contribution: ProfitContribution
     rules_version: Literal["r5-recon-1"] = "r5-recon-1"
 

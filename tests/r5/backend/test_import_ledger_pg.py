@@ -1,6 +1,8 @@
 """A6a owned PG：两类新导入的统一 preview→confirm→回执、幂等、来源绑定与核算衔接。"""
 
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -651,3 +653,133 @@ def test_reconcile_over_ledger_readback(
         "freight:SHIP-101:shop-a/sku-a1",
     ]
     assert report.contribution.conflicts[0].reason == "REFERENCE_RATE_HISTORICAL"
+
+
+def test_superseding_one_of_one_hundred_existing_skus_is_allowed(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    index = _wide_index(100)
+    first = preview_freight_batch(
+        _wide_rows(range(100)),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=index,
+    )
+    job = store.save_preview(shop_a, first, request_key=uuid4())
+    _confirm(store, shop_a, job, first)
+    correction = preview_freight_batch(
+        (
+            FREIGHT_HEADER + "SHIP-BIG,SKU-WIDE0,2,1,0.01,100,30,TWD,"
+            "2026-10-20T03:00:00Z,quantity,imported,,\n"
+        ).encode(),
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.FREIGHT_MAPPING,
+        index=index,
+        existing_freight_keys=frozenset({"SHIP-BIG|shop-a/sku-wide0"}),
+        supersede=True,
+    )
+    assert correction.state == "READY"
+    correction_job = store.save_preview(shop_a, correction, request_key=uuid4())
+    _confirm(store, shop_a, correction_job, correction, supersede=True)
+    with connect(owner) as db:
+        versions = db.execute(
+            """SELECT version FROM business.r5_freight_lines
+            WHERE shop_id=%s AND freight_key='SHIP-BIG|shop-a/sku-wide0'
+            ORDER BY version""",
+            (shop_a,),
+        ).fetchall()
+        keys = db.execute(
+            """SELECT count(DISTINCT freight_key) AS n FROM business.r5_freight_lines
+            WHERE shop_id=%s""",
+            (shop_a,),
+        ).fetchone()
+    assert [item["version"] for item in versions] == [1, 2]
+    assert keys == {"n": 100}
+    assert _count(owner, "r5_freight_lines", shop_a) == 101
+
+
+def _wait_for_blocked_receipt_inserts(owner: DatabaseSettings, expected: int) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with connect(owner) as db:
+            row = db.execute(
+                """SELECT count(*) AS n FROM pg_stat_activity
+                WHERE datname=current_database() AND wait_event_type='Lock'
+                 AND query ILIKE '%INSERT INTO business.r5_import_receipts%'"""
+            ).fetchone()
+        if row is not None and row["n"] >= expected:
+            return
+        time.sleep(0.05)
+    raise AssertionError("confirm transactions did not block on the receipt table")
+
+
+def test_concurrent_supersedes_never_fork_the_version_chain(
+    database: tuple[DatabaseSettings, UUID, UUID, UUID],
+) -> None:
+    owner, _, shop_a, _ = database
+    store = R5LedgerStore(owner)
+    first = _cost_preview()
+    first_job = store.save_preview(shop_a, first, request_key=uuid4())
+    _confirm(store, shop_a, first_job, first)
+    corrections: list[tuple[dto.SkuCostPreview, dto.StoredJobRef]] = []
+    for unit_cost in ("82", "83"):
+        preview = preview_sku_cost(
+            (COST_HEADER + f"SKU-A1,{unit_cost},TWD,imported,,,,,,\n").encode(),
+            shop_key="shop-a",
+            file_format="csv",
+            mapping=support.COST_MAPPING,
+            index=support.index(),
+            existing_cost_keys=frozenset({"shop-a/sku-a1|imported_synthetic||"}),
+            supersede=True,
+        )
+        assert preview.state == "READY"
+        job = store.save_preview(shop_a, preview, request_key=uuid4())
+        corrections.append((preview, job))
+
+    def run(index: int) -> dto.LedgerImportReceipt | str:
+        preview, job = corrections[index]
+        try:
+            return R5LedgerStore(owner).confirm(
+                dto.ConfirmLedgerImport(
+                    shop_id=shop_a,
+                    request_key=uuid4(),
+                    job_id=job.job_id,
+                    expected_job_digest=preview.job_digest,
+                    supersede=True,
+                )
+            )
+        except dto.LedgerRejected as error:
+            return error.code
+
+    # 表锁保证两个事务都先读到 v1 再进入 receipt INSERT；锁必须在收集 future 之前释放。
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        with connect(owner) as locker:
+            locker.execute("LOCK TABLE business.r5_import_receipts IN EXCLUSIVE MODE")
+            futures = [pool.submit(run, index) for index in range(2)]
+            _wait_for_blocked_receipt_inserts(owner, 2)
+        results = [future.result(timeout=30) for future in futures]
+    finally:
+        pool.shutdown(wait=True)
+    successes = [item for item in results if isinstance(item, dto.LedgerImportReceipt)]
+    failures = [item for item in results if item == "LEDGER_CONFLICT"]
+    assert len(successes) == 1 and len(failures) == 1
+    with connect(owner) as db:
+        versions = db.execute(
+            """SELECT version FROM business.r5_sku_costs
+            WHERE shop_id=%s AND cost_key='shop-a/sku-a1|imported_synthetic||'
+            ORDER BY version""",
+            (shop_a,),
+        ).fetchall()
+        states = db.execute(
+            """SELECT state FROM business.r5_import_jobs WHERE id = ANY(%s)
+            ORDER BY state""",
+            ([job.job_id for _, job in corrections],),
+        ).fetchall()
+    assert [item["version"] for item in versions] == [1, 2]
+    assert [item["state"] for item in states] == ["COMMITTED", "READY"]
+    assert _count(owner, "r5_import_receipts", shop_a) == 2
