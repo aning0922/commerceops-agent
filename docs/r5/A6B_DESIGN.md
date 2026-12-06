@@ -102,7 +102,7 @@ locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):
 - 报告 COMPLETE 时逐分量与 `contribution` 相等；非 COMPLETE 时已知行仍给出可核对金额，
   但不强求行合计等于 `known_subtotal`（未知分量按整项剔除的既有语义）。
 
-## 5. 测试与实际结果（本机，2026-12-05）
+## 5. 测试与实际结果（本机，2026-12-05；修复批 2 行于 2026-12-06 更新）
 
 自有 PG：容器 `r5a6-20261205-pg`（PostgreSQL 17），`127.0.0.1:55442`，卷
 `r5a6-20261205-pgdata`；每例新建/删除 `r5_a6_<hex>` 数据库。
@@ -117,7 +117,7 @@ locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):
 | `uv run --frozen ruff check .` / `ruff format --check .` | 通过 / 1072 files formatted |
 | `uv run --frozen mypy` | Success（691 files） |
 | P3/P4/P5 簿记 pin 套件（owned ambient 0028：read_reply/first_create/history/f02/m2_backup/test_postgres） | 74 passed（515.60s） |
-| 全量 `pytest -m offline` | 5048 passed / 18 failed / 835 deselected（1337.65s）；18 例全部为既有环境项：17 例 e2e 缺 `frontend/node_modules`（`Cannot find module 'ajv/dist/2020.js'`，直接运行 validator 已复现）、1 例 Havana/tzdata 本机既有失败 |
+| 全量 `pytest -m offline`（修复批 2 之后） | 5053 passed / 18 failed / 837 deselected（1450.50s）。18 例均为环境项：套件运行期间 `frontend/node_modules` 尚不存在（`npm ci` 在套件运行期间完成），17 例 e2e 因此失败；安装完成后重跑四个受影响文件 **164 passed**。余 1 例 `test_midnight_fallback_uses_first_midnight_not_current_fold` 为 Havana/tzdata 本机既有失败（`fold 0 ≠ 1`），与 A6a/A6b 基线一致，不归因本包 |
 | `python -m scripts.r5_golden verify --out tests/fixtures/r5` | 通过（未改金标与 manifest） |
 | `python -m scripts.scan_secrets` | blocking_findings=0（reviewed 误报 2172 保持既有分类） |
 
@@ -127,7 +127,7 @@ locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):
 
 ## 6. 未完成 / 边界
 
-- A6c 前端与 A6d Gate 证据包未实现。
+- A6c 已实现（`docs/r5/A6C_DESIGN.md`）；A6d Gate 证据包未实现。
 - 结算流水不提供版本纠正；如未来需要，必须以独立设计新增（本包显式拒绝）。
 - 头程批次头字段修正需要新 `shipment_id`；同一批次内“拆行/合行”的纠正未提供专门工具。
 - 对账规模上限：每行 sources ≤1000 / 每行 unexplained ≤100 / rows ≤500 / unallocated ≤100 /
