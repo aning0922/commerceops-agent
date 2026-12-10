@@ -9,5 +9,6 @@
     "shipments/shipments-2026-10.csv": "99d286f08b521a075388ec70b9bf06bb895e360e6f9da05509071bba61534401"
   },
   "generator_version": "r5-golden-1",
+  "reconciliation_report_sha256": "235e1ef54280771c26cb7eb7209518a8ef9e0c84fc75f144e7c5cc4e9470abf8",
   "seed": 51001
 }

@@ -221,6 +221,9 @@ def test_fixed_seed_two_runs_give_identical_hashes() -> None:
 
     assert first == second
     assert canonical(first) == canonical(second)
+    # P3-4：canonical SHA 固定于 scripts/r5_golden.RECONCILIATION_REPORT_SHA256，
+    # 并写入 tests/fixtures/r5/manifest.json；实现漂移必须显式更新常量并经复核。
+    assert canonical(first) == r5_golden.RECONCILIATION_REPORT_SHA256
 
 
 def _row(**overrides: object) -> dto.ReconciliationRow:

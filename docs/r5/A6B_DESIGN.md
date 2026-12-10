@@ -32,6 +32,18 @@
 - 并发：两个并发纠正都读到版本 N 时，`UNIQUE(shop_id, key, version)` 使后到者整体回滚为
   `LEDGER_CONFLICT`，重试后读到 N+1 再写 N+2；不会产生分叉版本。确认侧的版本、配额计数与批次
   签名查询都 join `r5_import_jobs.state='COMMITTED'`，与读回过滤对齐。
+- **P3-1 评估：`supersede` 不绑定预览摘要（2026-12-10，明确不绑定）**。现状：预览摘要是
+  `facts_hash(shop_key / file_digest / mapping / headers / row_count / issues / lines)`；
+  `supersede` 只影响“既有键是否计入 issues”，标志本身不在摘要中。因此当预览时没有既有键，
+  `supersede=False` 与 `True` 的摘要相同；若预览后、确认前其他 job 提交了同键，确认时翻转
+  `supersede=True` 可为该键追加版本，而预览材料未披露“纠正”意图。不绑定的理由：①确认事务仍
+  重放全部不变量（job digest、文件防重、批次签名、100 SKU 上限），supersede 只放宽“键必须
+  不存在”；②写入是不可变新版本，旧版本保留且可引用，读回取最新版本，失败仍有 `LEDGER_CONFLICT`
+  兜底；③A6c 对账页只读，当前没有任何 UI/审批流暴露 supersede，只有直接 API 调用者可构造；
+  ④绑定需把 `supersede` 加入预览合同与摘要材料并改确认侧合同，超出修复批与 A6d 范围。残余风险
+  是跨预览-确认窗口的意图未披露（TOCTOU），不是静默改写。**触发条件**：任何操作员 UI 或审批流
+  开始暴露 supersede 前，必须把 `supersede: bool` 加入预览合同与摘要材料，并由确认侧要求
+  `command.supersede == preview.supersede`，届时按新合同评审。
 - 边界：
   - `settlement_transactions` 不支持 supersede → `SUPERSEDE_UNSUPPORTED`（结算行是流水事实，无版本语义）。
   - 头程**批次头字段**（currency/freight_total/allocation_basis/occurred_at）参与跨 job 一致性预检；
@@ -117,6 +129,10 @@ locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):
 | `uv run --frozen ruff check .` / `ruff format --check .` | 通过 / 1072 files formatted |
 | `uv run --frozen mypy` | Success（691 files） |
 | P3/P4/P5 簿记 pin 套件（owned ambient 0028：read_reply/first_create/history/f02/m2_backup/test_postgres） | 74 passed（515.60s） |
+
+A6d 最终 head 复跑（2026-12-10）：R5 offline **321 passed / 66 deselected（2.15s）**、
+R5 integration **66 passed / 321 deselected（154.54s）**；Gate 映射与负例矩阵见
+`docs/r5/A6_ACCEPTANCE.md`。
 | 全量 `pytest -m offline`（修复批 2 之后） | 5053 passed / 18 failed / 837 deselected（1450.50s）。18 例均为环境项：套件运行期间 `frontend/node_modules` 尚不存在（`npm ci` 在套件运行期间完成），17 例 e2e 因此失败；安装完成后重跑四个受影响文件 **164 passed**。余 1 例 `test_midnight_fallback_uses_first_midnight_not_current_fold` 为 Havana/tzdata 本机既有失败（`fold 0 ≠ 1`），与 A6a/A6b 基线一致，不归因本包 |
 | `python -m scripts.r5_golden verify --out tests/fixtures/r5` | 通过（未改金标与 manifest） |
 | `python -m scripts.scan_secrets` | blocking_findings=0（reviewed 误报 2172 保持既有分类） |

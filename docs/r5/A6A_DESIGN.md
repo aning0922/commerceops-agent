@@ -147,7 +147,8 @@
   后续提交实现，见 `docs/r5/A6B_DESIGN.md`。A6a 原语义保留：不带 `supersede` 的 confirm 对已存在的
   `cost_key`/`freight_key` 一律 `LEDGER_CONFLICT`；带 `supersede=True` 时按版本链追加（0028 预留的
   `version/supersedes_job_id`）。
-- A6c 前端与 A6d Gate 证据包未实现。
+- A6c（只读对账页）与 A6d（Gate、负例与证据）已实现，分别见 `docs/r5/A6C_DESIGN.md` 和
+  `docs/r5/A6_ACCEPTANCE.md`。
 - 未 push、未开 PR、未触发 CI、未合并 main；无真实平台/模型/Secret/旧库访问。
 - `tests/test_p4_first_create_negatives_pg.py` 的 emit 字段 `new_tables_empty=43` 为 0025 时点
   遗留的硬编码诊断值（0026/0027 也未更新），与本包断言无关，保持原样。

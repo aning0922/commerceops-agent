@@ -90,7 +90,7 @@
 | TypeScript | `npm run typecheck` | 通过（首轮 2 处 TS2345：`validateReconciliationInput` 缺少判别类型；补 JSDoc 返回类型后通过） |
 | 构建 | `npm run build` | `Compiled successfully`；`/r5/[[...path]]` 正常产出 |
 | 后端 HTTP 集成 | `uv run --frozen python -m pytest tests/r5/actions/test_reconciliation_http_pg.py -q` | **5 passed**（11.58s；覆盖 COMMITTED 读回、非法期间 422、未授权 403/未知 404、无会话 401、`REPORT_TOO_LARGE`→422） |
-| R5 离线 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | **320 passed, 66 deselected** |
+| R5 离线 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | **320 passed, 66 deselected**（A6d 新增 1 例金标哈希测试后为 321，见 `A6_ACCEPTANCE.md`） |
 | Ruff | `uv run --frozen ruff check .` / `ruff format --check .` | `All checks passed!` / `1073 files already formatted` |
 | mypy | `uv run --frozen mypy` | 通过（strict，files=backend/src + migrations + scripts + tests） |
 
@@ -108,6 +108,11 @@ Node 契约测试覆盖：合法报告接受；未知键/非法状态/非法金�
 
 - P3-1：`supersede` 布尔未绑定摘要，评估见 A6d。
 - P3-4：金标 canonical SHA 写入 manifest，A6d 做。
+- P3-1：`supersede` 不绑定预览摘要的评估结论见 `docs/r5/A6B_DESIGN.md` §2；本对账页只读，
+  不发送 `supersede`，也不存在从本页触发确认/纠正的入口。
+- P3-4：金标 canonical SHA 已固定于 `scripts/r5_golden.RECONCILIATION_REPORT_SHA256` 并写入
+  `tests/fixtures/r5/manifest.json`，`scripts.r5_golden verify` 校验 manifest 未被改写；
+  实现与金标的比对由固定种子测试完成（A6d）。
 - P3-5：行键退役边界（只追加版本，不删除旧键）。
 - P3-6：预览看不到跨 job 配额（UX 记录）。
 - 对账端点一次性返回整份报告，无分页/流式；期间过大时依赖 `REPORT_TOO_LARGE`
