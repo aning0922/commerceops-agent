@@ -36,7 +36,11 @@
   之后调用未改动的 `compute.reconcile(...)` 组装报告。
 - 错误映射：`_rejected` 增加捕获 `contracts.LedgerRejected`，因此 `compute.reconcile`
   的规模预检 `REPORT_TOO_LARGE` 映射为 422（`SAFE_MESSAGES` 给出中文提示），
-  不再以 pydantic `ValidationError` 冒泡为 503。
+  不再以 pydantic `ValidationError` 冒泡为 503。`reconcile` 在调用 `contribution()` **之前**
+  预检不可分摊批次数与“收入/批次”已知 SKU 行数；`ProfitContribution` 的嵌套上限
+  （`unknown_components`≤500、`cost_basis_refs`≤1000、`conflicts`≤500）只有在构造时才能
+  精确计数，`reconcile` 仅把 pydantic 的 `too_long` 校验错误映射为 `REPORT_TOO_LARGE`，
+  其余校验错误保持原样（仍为 503），避免把合同缺陷误报成规模超限。
 - 只读性：端点不打开确认事务、不写台账/回执/审计表；`HEADERS` 保持 `no-store`。
 
 ## 3. 前端页面
@@ -74,10 +78,16 @@
 | 每行 `unexplained` | 100 |
 | `unallocated` | 100 |
 | 报告级 `unexplained` | 500 |
+| `ProfitContribution.unknown_components` | 500 |
+| `ProfitContribution.cost_basis_refs` | 1000 |
+| `ProfitContribution.conflicts` | 500 |
 
-超限由后端 `compute.reconcile` 预检抛 `REPORT_TOO_LARGE`（422）；前端对成功响应再次执行同值
-上限校验，防止未来后端放宽时页面静默接受超限报告。分页仍不作为本包范围：需要更大期间时由
-用户缩小期间或分批查询（显式错误文案）。
+超限由后端 `compute.reconcile` 拒绝为 `REPORT_TOO_LARGE`（422）：`rows`/`unallocated` 在
+`contribution()` 之前预检，其余（含 `ProfitContribution` 嵌套上限）在构造时精确计数。
+典型案例：多份 ≤500 行的已提交结算累积出 1001 条 commission 引用、或 501 个无成本 SKU，
+均返回 `REPORT_TOO_LARGE` 而非 503（离线单测与真实 HTTP 路由均有覆盖）。
+前端对成功响应再次执行同值上限校验，防止未来后端放宽时页面静默接受超限报告。分页仍不作为
+本包范围：需要更大期间时由用户缩小期间或分批查询（显式错误文案）。
 
 ## 5. 测试与证据
 
@@ -90,7 +100,7 @@
 | TypeScript | `npm run typecheck` | 通过（首轮 2 处 TS2345：`validateReconciliationInput` 缺少判别类型；补 JSDoc 返回类型后通过） |
 | 构建 | `npm run build` | `Compiled successfully`；`/r5/[[...path]]` 正常产出 |
 | 后端 HTTP 集成 | `uv run --frozen python -m pytest tests/r5/actions/test_reconciliation_http_pg.py -q` | **5 passed**（11.58s；覆盖 COMMITTED 读回、非法期间 422、未授权 403/未知 404、无会话 401、`REPORT_TOO_LARGE`→422） |
-| R5 离线 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | **320 passed, 66 deselected**（A6d 新增 1 例金标哈希测试后为 321，见 `A6_ACCEPTANCE.md`） |
+| R5 离线 | `uv run --frozen python -m pytest tests/r5 -m offline -q` | **320 passed, 66 deselected**（修复批 3 后为 324，见 `A6_ACCEPTANCE.md`） |
 | Ruff | `uv run --frozen ruff check .` / `ruff format --check .` | `All checks passed!` / `1073 files already formatted` |
 | mypy | `uv run --frozen mypy` | 通过（strict，files=backend/src + migrations + scripts + tests） |
 
@@ -114,6 +124,13 @@ Node 契约测试覆盖：合法报告接受；未知键/非法状态/非法金�
   `tests/fixtures/r5/manifest.json`，`scripts.r5_golden verify` 校验 manifest 未被改写；
   实现与金标的比对由固定种子测试完成（A6d）。
 - P3-5：行键退役边界（只追加版本，不删除旧键）。
+- P3-3（记录，不处理）：对账端点分三次连接读取 settlement/cost/shipment（`settlement_lines`、
+  `cost_records`、`shipments`），不是同一数据库快照，过滤与组装在内存完成；当前只读且各读取
+  独立提交，未引入跨表快照事务，记录为已知边界。
+- P3-4（记录，不处理）：前端 `SHOP_KEY`/`SKU_KEY` 正则按两段键（`shop/sku`）校验，与后端当前
+  合同一致；若后端未来允许更多段，前端校验需同步更新。
+- P3-5 日期格式（记录，不处理）：前端仅按 `YYYY-MM-DD` 形状预检，日历合法性由服务端
+  `date.fromisoformat` 最终校验（非法日期服务端 422 `INVALID_REQUEST`）。
 - P3-6：预览看不到跨 job 配额（UX 记录）。
 - 对账端点一次性返回整份报告，无分页/流式；期间过大时依赖 `REPORT_TOO_LARGE`
   提示缩小期间。若后续需要大期间导出，另立写读分离的导出任务，不在只读端点内做。

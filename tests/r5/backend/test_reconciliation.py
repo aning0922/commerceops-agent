@@ -403,3 +403,34 @@ def test_unallocated_limit_is_enforced_as_a_domain_error() -> None:
     with pytest.raises(dto.LedgerRejected) as caught:
         _reconcile(blocked(101), lines=(), costs=())
     assert caught.value.code == "REPORT_TOO_LARGE"
+
+
+def test_fee_refs_overflow_is_report_too_large() -> None:
+    # 累积 >1000 个 fee 引用（对应 ≤500 行/文件的多份已提交结算）必须在构造
+    # ProfitContribution 时按领域码拒绝，而不是冒泡 pydantic ValidationError。
+    lines = tuple(_fee_line(position, "shop-b/sku-fee") for position in range(1001))
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _reconcile(lines=lines, costs=())
+    assert caught.value.code == "REPORT_TOO_LARGE"
+
+
+def test_five_hundred_one_no_cost_skus_is_report_too_large() -> None:
+    lines = tuple(_sale_line(position, f"shop-b/sku-{position:04d}") for position in range(501))
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _reconcile(lines=lines, costs=())
+    assert caught.value.code == "REPORT_TOO_LARGE"
+
+
+def test_component_limit_before_report_construction_is_report_too_large() -> None:
+    # 500 个无成本 SKU + 1 个整项未知的头程分量 = 501 个 unknown_components：
+    # 行数不超限，嵌套上限必须在 reconcile 内映射为 REPORT_TOO_LARGE。
+    lines = tuple(_sale_line(position, f"shop-b/sku-{position:04d}") for position in range(500))
+    zero = _shipment(
+        "SHIP-ZERO",
+        "billed_weight",
+        "50",
+        (("shop-b/sku-0000", 1, "0", "0", "100"),),
+    )
+    with pytest.raises(dto.LedgerRejected) as caught:
+        _reconcile(lines=lines, costs=(), shipments=(zero,))
+    assert caught.value.code == "REPORT_TOO_LARGE"

@@ -1,5 +1,7 @@
 """A6c：只读对账端点复用会话/店铺授权，只消费已提交台账并回传 ReconciliationReport。"""
 
+import csv
+import io
 import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -9,6 +11,7 @@ from uuid import UUID, uuid4
 import psycopg
 import pytest
 from commerceops.application.r5 import contracts as dto
+from commerceops.application.r5.identity import IdentityIndex
 from commerceops.application.r5.ledger import (
     preview_freight_batch,
     preview_settlement,
@@ -18,7 +21,6 @@ from commerceops.application.r5.store import R5LedgerStore
 from commerceops.application.replenishment.security import password_hash
 from commerceops.entrypoints.api import create_app
 from commerceops.entrypoints.database import migrate
-from commerceops.entrypoints.r5_http import failure
 from commerceops.infrastructure.database import DatabaseSettings, connect
 from commerceops.infrastructure.web_config import WebConfig
 from commerceops.infrastructure.web_sessions import SessionStore
@@ -162,6 +164,38 @@ def _seed_ledger(owner: DatabaseSettings, shop_a: UUID) -> None:
         )
 
 
+def _settlement_bytes(rows: list[tuple[str, str, str, int, str, str, str]]) -> bytes:
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(
+        ("transaction_id", "sku", "fee_code", "quantity", "amount", "currency", "occurred_at")
+    )
+    writer.writerows(rows)
+    return stream.getvalue().encode("utf-8")
+
+
+def _commit_settlement(
+    store: R5LedgerStore, shop_a: UUID, data: bytes, index: IdentityIndex
+) -> None:
+    preview = preview_settlement(
+        data,
+        shop_key="shop-a",
+        file_format="csv",
+        mapping=support.MAPPING,
+        index=index,
+    )
+    assert preview.state == "READY", preview.issues
+    job = store.save_preview(shop_a, preview, request_key=uuid4())
+    store.confirm(
+        dto.ConfirmLedgerImport(
+            shop_id=shop_a,
+            request_key=uuid4(),
+            job_id=job.job_id,
+            expected_job_digest=preview.job_digest,
+        )
+    )
+
+
 def _count(owner: DatabaseSettings, table: str) -> int:
     with connect(owner) as db:
         row = db.execute(
@@ -236,6 +270,50 @@ def test_missing_session_is_401(fixture: Fixture) -> None:
     assert response.json()["error"]["code"] == "SESSION_INVALID"
 
 
-def test_report_too_large_maps_to_422() -> None:
-    response = failure("REPORT_TOO_LARGE")
-    assert response.status_code == 422
+def test_report_too_large_from_accumulated_fee_refs_is_422(fixture: Fixture) -> None:
+    store = R5LedgerStore(fixture.owner)
+    rows = [
+        (f"TXN-OVR-{position:05d}", "SKU-A1", "commission", 0, "-1", "TWD", "2026-10-05T02:00:00Z")
+        for position in range(1001)
+    ]
+    for start in range(0, len(rows), 500):
+        _commit_settlement(
+            store, fixture.shop_a, _settlement_bytes(rows[start : start + 500]), support.index()
+        )
+    response = _get(_client(fixture), fixture.token)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "REPORT_TOO_LARGE"
+
+
+def test_report_too_large_from_no_cost_skus_is_422(fixture: Fixture) -> None:
+    store = R5LedgerStore(fixture.owner)
+    extra = tuple(
+        dto.ListingRecord(
+            shop_key="shop-a",
+            listing_id=f"L-N{position:04d}",
+            sku=f"SKU-N{position:04d}",
+            title="R5 overflow",
+            currency="TWD",
+        )
+        for position in range(501)
+    )
+    index = IdentityIndex(support.listing_records() + extra)
+    rows = [
+        (
+            f"TXN-N{position:05d}",
+            f"SKU-N{position:04d}",
+            "sale",
+            1,
+            "10",
+            "TWD",
+            "2026-10-10T02:00:00Z",
+        )
+        for position in range(501)
+    ]
+    for start in range(0, len(rows), 500):
+        _commit_settlement(
+            store, fixture.shop_a, _settlement_bytes(rows[start : start + 500]), index
+        )
+    response = _get(_client(fixture), fixture.token)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "REPORT_TOO_LARGE"

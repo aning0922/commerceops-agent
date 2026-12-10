@@ -27,8 +27,8 @@
 | `tests/r5/backend/test_freight_import.py::test_golden_freight_preview_is_ready` | 头程预览 READY |
 | `tests/r5/backend/test_import_ledger_pg.py::test_freight_pipeline_grouping_and_replay` | 头程 preview→confirm→分组→重放 |
 
-**状态：PASS**。离线 `pytest tests/r5 -m offline -q` → 321 passed / 66 deselected（2.15s，
-2026-12-10）；PG `pytest tests/r5 -m integration -q` → 66 passed / 321 deselected（154.54s，
+**状态：PASS**。离线 `pytest tests/r5 -m offline -q` → 324 passed / 67 deselected（2.03s，
+2026-12-10）；PG `pytest tests/r5 -m integration -q` → 67 passed / 324 deselected（161.43s，
 2026-12-10，见 §5）。
 
 ### T-DATA-02 缺成本 → `PARTIAL`；provenance 逐项可查
@@ -145,8 +145,9 @@
 
 | 命令 | 结果 |
 |---|---|
-| `uv run --frozen python -m pytest tests/r5 -m offline -q` | **321 passed / 66 deselected（2.15s）** |
-| `uv run --frozen python -m pytest tests/r5 -m integration -q`（owned PG） | **66 passed / 321 deselected（154.54s）** |
+| `uv run --frozen python -m pytest tests/r5 -m offline -q` | **324 passed / 67 deselected（2.03s）** |
+| `uv run --frozen python -m pytest tests/r5 -m integration -q`（owned PG） | **67 passed / 324 deselected（161.43s）** |
+| `uv run --frozen python -m pytest tests/r5/actions/test_reconciliation_http_pg.py -q` | 6 passed（12.82s；含两条真实路由超限用例） |
 | `pytest tests/r5/backend/test_compute.py -q` | 18 passed |
 | `pytest tests/r5/backend/test_cost_import.py -q` | 12 passed |
 | `pytest tests/r5/backend/test_freight_import.py -q` | 17 passed |
@@ -159,7 +160,7 @@
 | `.tools/node/bin/node --test frontend/v41-tests/r5-reconciliation.test.mjs` | 7 passed / 0 failed（2026-12-06） |
 | 全部 R5 node 测试 `.tools/node/bin/node --test frontend/v41-tests/r5-*.test.mjs` | 38 passed（2026-12-06） |
 | `npm run typecheck` / `npm run build` / `npm run check:toolchain` | 通过 / 成功 / Node 24.21.0 verified（2026-12-06） |
-| `ruff check .` / `ruff format --check .` / `mypy` | 通过 / 1075 files formatted / Success（692 files，A6d head） |
+| `ruff check .` / `ruff format --check .` / `mypy` | 通过 / 通过（1075 files）/ Success（692 files，修复批 3 head） |
 | `python -m scripts.scan_secrets` | blocking_findings=0（reviewed 2172 既有分类不变） |
 | 全量 `pytest -m offline`（修复批 2 之后） | 5053 passed / 18 failed / 837 deselected（1450.50s）；17 例 e2e 因运行时缺 `frontend/node_modules`，安装后重跑 164 passed；余 1 例 Havana/tzdata 本机既有失败 |
 
@@ -175,7 +176,8 @@
 | 分摊 | 全零分母；舍入不整除；空 `allocation_basis` 不推断；批次头冲突 | `test_compute.py::test_zero_denominator_is_rejected`；`test_freight_import.py::test_blank_allocation_mode_is_rejected_not_inferred` |
 | 修正 | 结算不可纠正；并发纠正分叉被唯一约束阻断；头程批次头改动拒绝 | `test_import_ledger_pg.py::test_settlement_jobs_cannot_supersede`；`test_concurrent_supersedes_never_fork_the_version_chain` |
 | 对账 | 行/报告金额求和不符；PARTIAL 无 locator；UNKNOWN 带收入；locator 不合词表 | `test_reconciliation.py::test_complete_row_rejects_a_wrong_contribution` 等 |
-| 对账上限 | rows 500/501；每行 sources 1000/1001；每行 unexplained 100/101；报告 unexplained 500/501；unallocated 100/101 | `test_reconciliation.py::test_*_limit_is_enforced_as_a_domain_error`（5 例） |
+| 对账上限 | rows 500/501；每行 sources 1000/1001；每行 unexplained 100/101；报告 unexplained 500/501；unallocated 100/101；累积 >1000 个 fee 引用；500 无成本 SKU + 未知头程分量（501 个未知分量） | `test_reconciliation.py::test_*_limit_is_enforced_as_a_domain_error`（5 例）；`test_fee_refs_overflow_is_report_too_large`；`test_five_hundred_one_no_cost_skus_is_report_too_large`；`test_component_limit_before_report_construction_is_report_too_large` |
+| 对账上限（HTTP） | 经真实路由累积 1001 条 commission 行（500/500/1 三份文件）→ 422；501 个无成本 SKU（500/1 两份文件）→ 422 | `test_reconciliation_http_pg.py::test_report_too_large_from_accumulated_fee_refs_is_422`；`test_report_too_large_from_no_cost_skus_is_422` |
 | 权限 | 跨店 SKU/上架拒绝；店铺无授权 403；未知店铺 404；无会话 401 | `test_identity.py::test_cross_shop_same_sku_is_rejected_not_merged`；`test_reconciliation_http_pg.py::test_shop_not_granted_is_403_and_unknown_is_404` |
 | 权限 | 新表最小权限、来源 job 绑定 | `test_import_ledger_pg.py::test_new_tables_have_least_privilege_and_job_bound_sources` |
 | 前端合同 | 非法金额/状态/未知键/重复行/超限报告/非法期间 | `frontend/v41-tests/r5-reconciliation.test.mjs`（7 例） |
@@ -200,7 +202,8 @@
 - 命令：`COMMERCEOPS_DB_HOST=127.0.0.1 COMMERCEOPS_DB_PORT=55442 COMMERCEOPS_DB_NAME=r5a6
   COMMERCEOPS_DB_USER=commerceops_owner COMMERCEOPS_DB_PASSWORD_FILE=<owned>
   uv run --frozen python -m pytest tests/r5 -m integration -q`
-- 结果：**66 passed / 321 deselected in 154.54s**（2026-12-10，A6d head；含 A6c HTTP 5 例）。
+- 结果：**67 passed / 324 deselected in 161.43s**（2026-12-10，修复批 3 head；含 A6c HTTP 6 例，
+  其中 2 例经真实路由触发超限）。
 - 自有 PG：容器 `r5a6-20261205-pg`，卷 `r5a6-20261205-pgdata`；本次运行后停容器、保卷。
 
 ## 6. 预算与边界（作者侧）

@@ -319,8 +319,9 @@ def _confirm_settlement(
     existing_keys: frozenset[tuple[str, str]] = frozenset()
     if keys:
         ledger_rows = db.execute(
-            """SELECT transaction_id, fee_code FROM business.r5_settlement_rows
-            WHERE shop_id=%s AND transaction_id = ANY(%s)""",
+            """SELECT r.transaction_id, r.fee_code FROM business.r5_settlement_rows r
+            JOIN business.r5_import_jobs j ON j.id=r.job_id
+            WHERE r.shop_id=%s AND r.transaction_id = ANY(%s) AND j.state='COMMITTED'""",
             (command.shop_id, keys),
         ).fetchall()
         existing_keys = frozenset(

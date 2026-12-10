@@ -80,10 +80,13 @@
   批次级 locator 的并集；COMPLETE ⇔ contribution COMPLETE 且无批次阻塞且所有行 COMPLETE；
   COMPLETE 时逐分量与 `contribution` 对账相等；UNKNOWN 时 freight 必须整体未知。
 
-- 报告规模上限在 `compute.reconcile` 构造前**预检**，超限抛领域码 `REPORT_TOO_LARGE`（不让
-  pydantic 在事后抛 `ValidationError`）：每行 `sources` ≤1000、每行 `unexplained` ≤100、
-  `rows` ≤500、`unallocated` ≤100、报告级 `unexplained` ≤500。边界 100/101、500/501、1000/1001
-  均有测试。
+- 报告规模上限一律以领域码 `REPORT_TOO_LARGE` 拒绝，不冒泡 pydantic `ValidationError`：
+  每行 `sources` ≤1000、每行 `unexplained` ≤100、`rows` ≤500、`unallocated` ≤100、报告级
+  `unexplained` ≤500；`rows`/`unallocated` 在调用 `contribution()` **之前**预检，
+  `ProfitContribution` 的嵌套上限（`unknown_components`≤500、`cost_basis_refs`≤1000、
+  `conflicts`≤500）在构造时精确计数，`reconcile` 只把 `too_long` 型校验错误映射为
+  `REPORT_TOO_LARGE`，其余校验错误保持原样。边界 100/101、500/501、1000/1001 与
+  “1001 条累积 fee 引用 / 501 个无成本 SKU”均有测试。
 
 locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):...$`）：
 
@@ -130,8 +133,8 @@ locator 词表（模式 `^(revenue|fee|cogs|cost|freight|allocated|unallocated):
 | `uv run --frozen mypy` | Success（691 files） |
 | P3/P4/P5 簿记 pin 套件（owned ambient 0028：read_reply/first_create/history/f02/m2_backup/test_postgres） | 74 passed（515.60s） |
 
-A6d 最终 head 复跑（2026-12-10）：R5 offline **321 passed / 66 deselected（2.15s）**、
-R5 integration **66 passed / 321 deselected（154.54s）**；Gate 映射与负例矩阵见
+A6d/修复批 3 最终 head 复跑（2026-12-10）：R5 offline **324 passed / 67 deselected（2.03s）**、
+R5 integration **67 passed / 324 deselected（161.43s）**；Gate 映射与负例矩阵见
 `docs/r5/A6_ACCEPTANCE.md`。
 | 全量 `pytest -m offline`（修复批 2 之后） | 5053 passed / 18 failed / 837 deselected（1450.50s）。18 例均为环境项：套件运行期间 `frontend/node_modules` 尚不存在（`npm ci` 在套件运行期间完成），17 例 e2e 因此失败；安装完成后重跑四个受影响文件 **164 passed**。余 1 例 `test_midnight_fallback_uses_first_midnight_not_current_fold` 为 Havana/tzdata 本机既有失败（`fold 0 ≠ 1`），与 A6a/A6b 基线一致，不归因本包 |
 | `python -m scripts.r5_golden verify --out tests/fixtures/r5` | 通过（未改金标与 manifest） |

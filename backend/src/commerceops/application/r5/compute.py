@@ -7,6 +7,8 @@ from decimal import Decimal
 from typing import Literal, cast
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
+
 from commerceops.application.r5 import contracts as dto
 from commerceops.application.v4_demo.contracts import Currency
 from commerceops.domain.commerce_values import shop_timezone
@@ -457,23 +459,42 @@ def reconcile(
                     locator=f"unallocated:{shipment.shipment_id}",
                 )
             )
-    result = contribution(
-        shop_key=shop_key,
-        period_from=period_from,
-        period_to=period_to,
-        timezone=timezone,
-        currency=currency,
-        lines=lines,
-        costs=costs,
-        allocations=tuple(allocations),
-        simulation=simulation,
-        unallocated_shipments=tuple(blocked_ids),
-    )
+    # 报告规模预检尽量前移：不可分摊批次与“收入/批次”已知 SKU 不必等 contribution 构造。
+    blocked_by_sku: dict[str, list[dto.ReconciliationUnallocated]] = {}
+    for item in blocked:
+        for sku_key in item.sku_keys:
+            blocked_by_sku.setdefault(sku_key, []).append(item)
+    if len(blocked) > dto.RECONCILIATION_UNALLOCATED_LIMIT:
+        raise dto.LedgerRejected("REPORT_TOO_LARGE")
     selected = [
         line
         for line in lines
         if period_from <= line.occurred_at.astimezone(zone).date() <= period_to
     ]
+    known_skus = {line.sku_key for line in selected if line.fee_code in ("sale", "refund")} | set(
+        blocked_by_sku
+    )
+    if len(known_skus) > dto.RECONCILIATION_ROW_LIMIT:
+        raise dto.LedgerRejected("REPORT_TOO_LARGE")
+    try:
+        result = contribution(
+            shop_key=shop_key,
+            period_from=period_from,
+            period_to=period_to,
+            timezone=timezone,
+            currency=currency,
+            lines=lines,
+            costs=costs,
+            allocations=tuple(allocations),
+            simulation=simulation,
+            unallocated_shipments=tuple(blocked_ids),
+        )
+    except ValidationError as error:
+        # ProfitContribution 的嵌套上限（unknown≤500 / refs≤1000 / conflicts≤500）只有在
+        # 构造时才能精确计数；仅把“超长”型校验错误映射为领域码，其余校验错误保持原样。
+        if any(item["type"] == "too_long" for item in error.errors()):
+            raise dto.LedgerRejected("REPORT_TOO_LARGE") from None
+        raise
     revenue_sources: dict[str, list[dto.ReconciliationSource]] = {}
     revenue_totals: dict[str, Decimal] = {}
     for line in selected:
@@ -531,12 +552,6 @@ def reconcile(
                     locator=f"freight:{shipment_id}:{ref.sku_key}",
                 )
             )
-    blocked_by_sku: dict[str, list[dto.ReconciliationUnallocated]] = {}
-    for item in blocked:
-        for sku_key in item.sku_keys:
-            blocked_by_sku.setdefault(sku_key, []).append(item)
-    if len(blocked) > dto.RECONCILIATION_UNALLOCATED_LIMIT:
-        raise dto.LedgerRejected("REPORT_TOO_LARGE")
     unknown_cogs = {
         component.split(":", 1)[1]
         for component in result.unknown_components
