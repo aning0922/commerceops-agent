@@ -141,7 +141,7 @@
 
 ---
 
-## 2. 证据命令总表（2026-12-10，A6d head）
+## 2. 证据命令总表（2026-12-10；实测于修复批 3 代码 head `bbbca28`，本文件随后仅有文档提交）
 
 | 命令 | 结果 |
 |---|---|
@@ -154,7 +154,7 @@
 | `pytest tests/r5/backend/test_golden.py -q` | 7 passed |
 | `pytest tests/r5/backend/test_identity.py -q` | 7 passed |
 | `pytest tests/r5/backend/test_ledger_policy.py -q` | 8 passed |
-| `pytest tests/r5/backend/test_reconciliation.py -q` | 17 passed |
+| `pytest tests/r5/backend/test_reconciliation.py -q` | 20 passed |
 | `pytest tests/r5/backend/test_settlement_preview.py -q` | 11 passed |
 | `python -m scripts.r5_golden verify --out tests/fixtures/r5` | 退出 0 |
 | `.tools/node/bin/node --test frontend/v41-tests/r5-reconciliation.test.mjs` | 7 passed / 0 failed（2026-12-06） |
