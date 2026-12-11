@@ -44,6 +44,7 @@ BASIS_TO_SOURCE: dict[str, ProvenanceKind] = {
     "settlement_row": "imported_synthetic",
     "imported_synthetic": "imported_synthetic",
     "synthetic": "synthetic",
+    "manual": "internal_runtime",
     "reference_rate": "reference_document",
     "allocated": "derived",
 }
@@ -366,7 +367,12 @@ def default_registry(port: ReadPort, source: SyntheticProfitSource) -> ToolRegis
                 description="按店铺与期间计算贡献利润（Decimal 精确，未知不写零）",
                 input_model=ProfitArgs,
                 output_name="ProfitResult",
-                provenance=("imported_synthetic", "derived", "reference_document"),
+                provenance=(
+                    "imported_synthetic",
+                    "derived",
+                    "reference_document",
+                    "internal_runtime",
+                ),
                 permission="r5.profit.read",
                 max_calls_per_turn=2,
                 max_rows_per_call=ROW_LIMIT,

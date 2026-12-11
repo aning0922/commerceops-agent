@@ -13,6 +13,12 @@ MASK = (1 << 64) - 1
 MULTIPLIER = 6364136223846793005
 INCREMENT = 1442695040888963407
 
+# 固定种子对账金标的 canonical SHA-256：由
+# tests/r5/backend/test_reconciliation.py::test_fixed_seed_two_runs_give_identical_hashes
+# 计算并与本常量逐字比对；verify 校验提交的 manifest 未被改写。
+# 仅当金标内容经复核且有意变更时更新本常量，并在 A6 验收文档记录原因。
+RECONCILIATION_REPORT_SHA256 = "235e1ef54280771c26cb7eb7209518a8ef9e0c84fc75f144e7c5cc4e9470abf8"
+
 LISTINGS: tuple[tuple[str, ...], ...] = (
     ("shop_key", "listing_id", "sku", "title", "currency"),
     ("shop-a", "L-100", "SKU-A1", "A1 帆布托特包", "TWD"),
@@ -218,12 +224,16 @@ def bundle_digest(files: dict[str, bytes]) -> str:
 
 
 def manifest(files: dict[str, bytes], seed: int = DEFAULT_SEED) -> dict[str, object]:
-    return {
+    document: dict[str, object] = {
         "generator_version": GENERATOR_VERSION,
         "seed": seed,
         "files": {name: hashlib.sha256(files[name]).hexdigest() for name in sorted(files)},
         "bundle_sha256": bundle_digest(files),
     }
+    # 对账金标仅在默认种子下定义；其他种子只承诺文件 bundle 的确定性。
+    if seed == DEFAULT_SEED:
+        document["reconciliation_report_sha256"] = RECONCILIATION_REPORT_SHA256
+    return document
 
 
 def manifest_bytes(files: dict[str, bytes], seed: int = DEFAULT_SEED) -> bytes:
@@ -254,6 +264,10 @@ def verify(out: Path) -> list[str]:
     listed = document.get("files")
     if not isinstance(seed, int) or not isinstance(listed, dict):
         return ["MANIFEST_SHAPE"]
+    if seed == DEFAULT_SEED and (
+        document.get("reconciliation_report_sha256") != RECONCILIATION_REPORT_SHA256
+    ):
+        errors.append("RECONCILIATION_DIGEST")
     expected = build(seed)
     if sorted(listed) != sorted(expected):
         errors.append("MANIFEST_FILE_SET")

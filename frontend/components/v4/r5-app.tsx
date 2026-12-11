@@ -421,7 +421,7 @@ export function R5App({origin,route}:{origin:string|null;route:'home'|'workspace
 
   if(route==='workspace'&&sessionState==='active'&&session){
     return <R5Workspace
-      session={session} context={context} contextState={contextState}
+      session={session} origin={origin} context={context} contextState={contextState}
       selectedShop={selectedShop} onSelectShop={chooseShop}
       draft={draft} draftBusy={draftBusy} receipt={receipt} lookup={lookup} pending={pending}
       agentTurn={agentTurn} agentBusy={agentBusy} agentFailure={agentFailure} onAgentTurn={runAgentTurn}

@@ -211,9 +211,11 @@ def test_last_test_stages_cleanup_and_original_failures_with_fake_only(
                         {"schemaname": "business", "tablename": "r5_action_confirmations"},
                         {"schemaname": "business", "tablename": "r5_action_drafts"},
                         {"schemaname": "business", "tablename": "r5_action_evidence"},
+                        {"schemaname": "business", "tablename": "r5_freight_lines"},
                         {"schemaname": "business", "tablename": "r5_import_jobs"},
                         {"schemaname": "business", "tablename": "r5_import_receipts"},
                         {"schemaname": "business", "tablename": "r5_settlement_rows"},
+                        {"schemaname": "business", "tablename": "r5_sku_costs"},
                     ]
                 return SimpleNamespace(fetchall=lambda: names)
             if "row_to_json" in text or "to_jsonb" in text:
@@ -266,9 +268,11 @@ def test_last_test_stages_cleanup_and_original_failures_with_fake_only(
                         "r5_action_confirmations",
                         "r5_action_drafts",
                         "r5_action_evidence",
+                        "r5_freight_lines",
                         "r5_import_jobs",
                         "r5_import_receipts",
                         "r5_settlement_rows",
+                        "r5_sku_costs",
                     )
                 ):
                     return SimpleNamespace(fetchall=lambda: [])
@@ -318,7 +322,9 @@ def test_last_test_stages_cleanup_and_original_failures_with_fake_only(
             run("revision-check" if snapshots == 2 else "current-revision-check")
             return SimpleNamespace(
                 fetchone=lambda: {
-                    "version_num": ("0013_p4_first_create" if snapshots == 2 else "0027_r5_actions")
+                    "version_num": (
+                        "0013_p4_first_create" if snapshots == 2 else "0028_r5_cost_freight_recon"
+                    )
                 }
             )
 
@@ -476,6 +482,7 @@ def test_fixed_d97_closure_hashes_and_isolated_imports_are_offline(tmp_path: Pat
                 "0025_",
                 "0026_",
                 "0027_",
+                "0028_",
             )
         )
     }

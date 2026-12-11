@@ -8,6 +8,7 @@ import {agentTurnBodyFromForm,draftReadyForDecision,errorMessage,operatorShops,v
 import type {R5PendingRecord} from '../../lib/r5-pending';
 import {Badge,Field,KV,Notice,Panel,StatusPill} from './r5-ui';
 import type {R5Notice} from './r5-ui';
+import {R5ReconciliationPanel} from './r5-reconciliation';
 import styles from './r5.module.css';
 
 const SAMPLE:R5DraftForm={
@@ -39,8 +40,9 @@ function AgentStatusPill({status}:{status:string}){
   return <Badge tone={tone}>{status}</Badge>;
 }
 
-export function R5Workspace({session,context,contextState,selectedShop,onSelectShop,draft,draftBusy,receipt,lookup,pending,agentTurn,agentBusy,agentFailure,onAgentTurn,busy,notice,blocked,onCreate,onDecide,onLookupPending,onReRead,onClearDraft,onLogout,onRefresh}:{
+export function R5Workspace({session,origin,context,contextState,selectedShop,onSelectShop,draft,draftBusy,receipt,lookup,pending,agentTurn,agentBusy,agentFailure,onAgentTurn,busy,notice,blocked,onCreate,onDecide,onLookupPending,onReRead,onClearDraft,onLogout,onRefresh}:{
   session:R5SessionInfo|null;
+  origin:string|null;
   context:R5Context|null;
   contextState:'idle'|'loading'|'error';
   selectedShop:string;
@@ -408,6 +410,8 @@ export function R5Workspace({session,context,contextState,selectedShop,onSelectS
           </div>
           <p className={styles.hint}>工作项完成/关闭不在 A5 范围；本页不展示回执未提供的工作项状态。</p>
         </Panel>}
+
+        <R5ReconciliationPanel origin={origin} sessionActive={!!session}/>
       </div>
 
       <aside className={styles.column}>

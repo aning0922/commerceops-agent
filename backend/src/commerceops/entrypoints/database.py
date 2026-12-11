@@ -262,6 +262,10 @@ business.p6_daily_deliveries TO commerceops_app"""
    business.r5_settlement_rows TO commerceops_app;
   GRANT UPDATE(state,committed_at) ON business.r5_import_jobs TO commerceops_app;
  END IF;
+ IF to_regclass('business.r5_sku_costs') IS NOT NULL THEN
+  GRANT SELECT,INSERT ON business.r5_sku_costs,business.r5_freight_lines
+   TO commerceops_app;
+ END IF;
 END $$""")
 
 

@@ -183,3 +183,64 @@ export const R5_EMPTY_AGENT_FORM:R5AgentForm={
 
 /** Last failed Agent request as rendered: server status/code/trace only, never a result. */
 export type R5AgentFailure={code:string;status:number;traceId:string|null};
+
+/** A6c read-only reconciliation: mirrors the backend ReconciliationReport fields the page renders. */
+export type R5ReconciliationState='COMPLETE'|'PARTIAL'|'UNKNOWN';
+export type R5ReconciliationComponent='net_sales'|'marketplace_fees'|'cogs'|'inbound_freight';
+export type R5ReconciliationInput={shop_key:string;period_from:string;period_to:string};
+export type R5ReconciliationForm=R5ReconciliationInput;
+export const R5_EMPTY_RECONCILIATION_FORM:R5ReconciliationForm={
+  shop_key:'',
+  period_from:'',
+  period_to:'',
+};
+export type R5ReconciliationSource={
+  component:R5ReconciliationComponent;
+  amount:string;
+  basis:string;
+  locator:string;
+};
+export type R5ReconciliationRow={
+  sku_key:string;
+  state:R5ReconciliationState;
+  net_sales:string|null;
+  marketplace_fees:string|null;
+  cogs:string|null;
+  inbound_freight:string|null;
+  contribution:string|null;
+  sources:R5ReconciliationSource[];
+  unexplained:string[];
+};
+export type R5ReconciliationUnallocated={
+  shipment_id:string;
+  mode:'quantity'|'billed_weight'|'billed_volume'|'value';
+  reason:'ALLOCATION_DENOMINATOR';
+  sku_keys:string[];
+  amount:string;
+  currency:string;
+  occurred_at:string;
+  locator:string;
+};
+export type R5ReconciliationContribution={
+  net_sales:string|null;
+  cogs:string|null;
+  marketplace_fees:string|null;
+  inbound_freight_allocated:string|null;
+  contribution:string|null;
+  known_subtotal:string;
+  completeness:'COMPLETE'|'PARTIAL';
+  unknown_components:string[];
+};
+export type R5ReconciliationReport={
+  shop_key:string;
+  period_from:string;
+  period_to:string;
+  currency:string;
+  state:R5ReconciliationState;
+  rows:R5ReconciliationRow[];
+  unallocated:R5ReconciliationUnallocated[];
+  unexplained:string[];
+  contribution:R5ReconciliationContribution;
+  rules_version:string;
+};
+export type R5ReconciliationFailure={code:string;status:number;traceId:string|null};
