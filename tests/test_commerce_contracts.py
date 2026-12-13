@@ -1,7 +1,7 @@
 """P201 DTO/值对象合同；P202 规则尚未实现。"""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -30,6 +30,8 @@ from commerceops.domain.commerce_values import (
     utc_time,
 )
 from pydantic import ValidationError
+
+from tests.tz_support import local_time, midnight_fold
 
 pytestmark = pytest.mark.offline
 DIRECTORY = Path(__file__).parent / "fixtures/commerce/inventory-v1"
@@ -184,11 +186,20 @@ def test_safe_errors_frozen_dto_and_false_completeness() -> None:
 def test_midnight_fallback_uses_first_midnight_not_current_fold() -> None:
     from zoneinfo import ZoneInfo
 
-    now = utc_time("2026-11-01T00:30:00-05:00")
-    assert now.astimezone(ZoneInfo("America/Havana")).fold == 1
-    start, end = complete_days(now, "America/Havana")
-    assert start == utc_time("2026-10-25T04:00:00Z")
-    assert end == utc_time("2026-11-01T04:00:00Z")
+    zone_name, fold_day = midnight_fold()
+    zone = ZoneInfo(zone_name)
+    first = local_time(zone_name, fold_day, time.min)
+    second = local_time(zone_name, fold_day, time.min, fold=1)
+    assert first < second
+    assert first.astimezone(zone).fold == 0
+    assert second.astimezone(zone).fold == 1
+
+    now = local_time(zone_name, fold_day, time(0, 30), fold=1)
+    assert now.astimezone(zone).fold == 1
+    assert now.astimezone(zone).time() == time(0, 30)
+    start, end = complete_days(now, zone_name)
+    assert end == first
+    assert start == local_time(zone_name, fold_day - timedelta(days=7), time.min)
     window = Window(start=start, end=end)
-    assert not window.contains(utc_time("2026-11-01T00:15:00-04:00"))
-    assert window.contains(utc_time("2026-10-31T23:59:59-04:00"))
+    assert not window.contains(local_time(zone_name, fold_day, time(0, 15)))
+    assert window.contains(local_time(zone_name, fold_day - timedelta(days=1), time(23, 59, 59)))

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from datetime import time, timedelta
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,8 @@ from commerceops.application.commerce.inventory_facts import (
 from commerceops.domain.commerce_values import complete_days, utc_time
 from commerceops.domain.inventory_rules import RuleParameters
 from pydantic import ValidationError
+
+from tests.tz_support import local_time, midnight_fold
 
 pytestmark = pytest.mark.offline
 DIRECTORY = Path(__file__).parent / "fixtures/commerce/inventory-v1"
@@ -288,24 +291,28 @@ def test_refund_overflow_unmatched_lines_and_open_quantity_not_inbound() -> None
 
 
 def test_midnight_fold_at_application_window_boundary() -> None:
+    zone_name, fold_day = midnight_fold()
     value = data()
-    source = value.source.model_copy(update={"timezone": "America/Havana"})
+    source = value.source.model_copy(update={"timezone": zone_name})
     first_today = value.order_lines[0].model_copy(
-        update={"order_id": "today", "created_at": utc_time("2026-11-01T00:15:00-04:00")}
+        update={"order_id": "today", "created_at": local_time(zone_name, fold_day, time(0, 15))}
     )
     yesterday = value.order_lines[0].model_copy(
-        update={"order_id": "yesterday", "created_at": utc_time("2026-10-31T23:59:59-04:00")}
+        update={
+            "order_id": "yesterday",
+            "created_at": local_time(zone_name, fold_day - timedelta(days=1), time(23, 59, 59)),
+        }
     )
     report = analyze_inventory(
         value.model_copy(
             update={
                 "source": source,
-                "now": utc_time("2026-11-01T00:30:00-05:00"),
+                "now": local_time(zone_name, fold_day, time(0, 30), fold=1),
                 "order_lines": (first_today, yesterday),
             }
         )
     )
-    assert report.window.end == utc_time("2026-11-01T04:00:00Z")
+    assert report.window.end == local_time(zone_name, fold_day, time.min)
     assert report.items[0].included_order_ids == ("yesterday",)
     assert report.items[0].gross_units == 70
 
